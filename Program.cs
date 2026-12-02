@@ -13,7 +13,7 @@ namespace ScholarshipTracker.WinForms
             ApplicationConfiguration.Initialize();
             var landingForm = new PortalLandingForm(
                 PortalRole.Applicant,
-                user => new ApplicantPortalForm(user, GetInitials(user)));
+                account => new ApplicantPortalForm(account, GetInitials(account.DisplayName)));
             Application.Run(landingForm);
         }
 

@@ -19,6 +19,9 @@ namespace ScholarshipTracker.WinForms.Shared
         int ScholarshipId, string Scholarship, string Sponsor,
         string Submitted, string Status, string ReviewerNotes, int DocsUploaded, int DocsTotal);
 
+    public record ApplicantProfileItem(
+        int Id, string Name, int Age, string Contact, string Program, decimal Gpa, string School, string FamilyBg);
+
     public record DocumentItem(
         int DocumentId, int ApplicantId, string FileName, string DocType, string Applicant,
         string Uploaded, string Status, string SizeLabel, string MetaNote);
@@ -196,6 +199,10 @@ namespace ScholarshipTracker.WinForms.Shared
             _connectionString = connectionString ?? LoadConnectionStringFromConfig();
         }
 
+        internal string ConnectionString => _connectionString;
+
+        internal static void InvalidateApplicantCache() => _applicantTableCache = null;
+
         private static string LoadConnectionStringFromConfig()
         {
             try
@@ -271,145 +278,13 @@ namespace ScholarshipTracker.WinForms.Shared
                     int id = Convert.ToInt32(r["applicant_id"]);
                     string name = r["applicant_name"]?.ToString() ?? "Applicant";
                     string contact = r["applicant_contact_info"]?.ToString() ?? "";
-                    string email = $"{name.ToLowerInvariant().Replace(" ", ".")}@plv.edu.ph";
+                    string email = dt.Columns.Contains("applicant_email") && r["applicant_email"] is not DBNull
+                        ? r["applicant_email"]?.ToString() ?? ""
+                        : $"{name.ToLowerInvariant().Replace(" ", ".")}@plv.edu.ph";
                     list.Add(new StaffAccountItem(id, MakeInitials(name), name, email, contact, "Applicant", "Active", 1, "1 application"));
                 }
                 return list;
             }
-        }
-
-        // ====================================================================
-        // AUTHENTICATION & REGISTRATION (SQL-BACKED WITH FALLBACK)
-        // ====================================================================
-        public static void RegisterUser(PortalRole role, string name, string email)
-        {
-            var repo = new DatabaseRepository();
-            try
-            {
-                using var conn = new SqlConnection(repo._connectionString);
-                conn.Open();
-                switch (role)
-                {
-                    case PortalRole.Admin:
-                        using (var cmd = new SqlCommand("INSERT INTO Admin (username, admin_email, is_active) VALUES (@u, @e, 1);", conn))
-                        {
-                            cmd.Parameters.AddWithValue("@u", name);
-                            cmd.Parameters.AddWithValue("@e", email);
-                            cmd.ExecuteNonQuery();
-                        }
-                        break;
-                    case PortalRole.Moderator:
-                        using (var cmd = new SqlCommand("INSERT INTO Moderator (username, moderator_email, is_active) VALUES (@u, @e, 1);", conn))
-                        {
-                            cmd.Parameters.AddWithValue("@u", name);
-                            cmd.Parameters.AddWithValue("@e", email);
-                            cmd.ExecuteNonQuery();
-                        }
-                        break;
-                    case PortalRole.Validator:
-                        using (var cmd = new SqlCommand("INSERT INTO Validator (username, validator_email, is_active) VALUES (@u, @e, 1);", conn))
-                        {
-                            cmd.Parameters.AddWithValue("@u", name);
-                            cmd.Parameters.AddWithValue("@e", email);
-                            cmd.ExecuteNonQuery();
-                        }
-                        break;
-                    default:
-                        using (var cmd = new SqlCommand(
-                            @"INSERT INTO Applicant (applicant_name, applicant_age, applicant_contact_info, applicant_program, applicant_gpa, current_school, family_background)
-                              VALUES (@u, 19, @e, 'BS Information Technology', 1.75, 'Pamantasan ng Lungsod ng Valenzuela', 'Registered via Portal');", conn))
-                        {
-                            cmd.Parameters.AddWithValue("@u", name);
-                            cmd.Parameters.AddWithValue("@e", email);
-                            cmd.ExecuteNonQuery();
-                        }
-                        _applicantTableCache = null;
-                        break;
-                }
-            }
-            catch
-            {
-                if (role == PortalRole.Admin)
-                    _fallbackAdmins.Insert(0, new(_fallbackAdmins.Count + 1, MakeInitials(name), name, email, "0917 000 0000", "Admin", "Active", 0, "0 records"));
-                else if (role == PortalRole.Moderator)
-                    _fallbackModerators.Insert(0, new(_fallbackModerators.Count + 1, MakeInitials(name), name, email, "0917 000 0000", "Moderator", "Active", 0, "0 applications"));
-                else if (role == PortalRole.Validator)
-                    _fallbackValidators.Insert(0, new(_fallbackValidators.Count + 1, MakeInitials(name), name, email, "0917 000 0000", "Validator", "Active", 0, "0 documents"));
-                else
-                    repo.InsertApplicantToSql(name, 19, email, "BS Information Technology", 1.75m, "Pamantasan ng Lungsod ng Valenzuela", "Registered via Portal");
-            }
-
-            AddRoleNotification(PortalRole.Admin, new NotificationItem(
-                0, 1, "New account registration", $"A {role} account was registered for {name} ({email}).", "Accounts", "Just now", true));
-        }
-
-        public bool ValidateSignIn(PortalRole role, string emailOrName, out string resolvedFullName)
-        {
-            resolvedFullName = emailOrName;
-            string input = emailOrName.Trim();
-            if (string.IsNullOrWhiteSpace(input)) return false;
-
-            try
-            {
-                using var conn = new SqlConnection(_connectionString);
-                conn.Open();
-                string sql = role switch
-                {
-                    PortalRole.Admin => "SELECT TOP 1 username FROM Admin WHERE is_active = 1 AND (LOWER(admin_email) = LOWER(@q) OR LOWER(username) = LOWER(@q))",
-                    PortalRole.Moderator => "SELECT TOP 1 username FROM Moderator WHERE is_active = 1 AND (LOWER(moderator_email) = LOWER(@q) OR LOWER(username) = LOWER(@q))",
-                    PortalRole.Validator => "SELECT TOP 1 username FROM Validator WHERE is_active = 1 AND (LOWER(validator_email) = LOWER(@q) OR LOWER(username) = LOWER(@q))",
-                    _ => "SELECT TOP 1 applicant_name FROM Applicant WHERE LOWER(applicant_name) = LOWER(@q) OR LOWER(applicant_contact_info) = LOWER(@q)"
-                };
-                using var cmd = new SqlCommand(sql, conn);
-                cmd.Parameters.AddWithValue("@q", input);
-                var result = cmd.ExecuteScalar()?.ToString();
-                if (!string.IsNullOrWhiteSpace(result))
-                {
-                    resolvedFullName = result;
-                    return true;
-                }
-            }
-            catch
-            {
-                // Check fallback lists
-                if (role == PortalRole.Admin)
-                {
-                    var match = _fallbackAdmins.FirstOrDefault(a => a.Email.Equals(input, StringComparison.OrdinalIgnoreCase) || a.Name.Equals(input, StringComparison.OrdinalIgnoreCase));
-                    if (match != null) { resolvedFullName = match.Name; return true; }
-                }
-                else if (role == PortalRole.Moderator)
-                {
-                    var match = _fallbackModerators.FirstOrDefault(m => m.Email.Equals(input, StringComparison.OrdinalIgnoreCase) || m.Name.Equals(input, StringComparison.OrdinalIgnoreCase));
-                    if (match != null) { resolvedFullName = match.Name; return true; }
-                }
-                else if (role == PortalRole.Validator)
-                {
-                    var match = _fallbackValidators.FirstOrDefault(v => v.Email.Equals(input, StringComparison.OrdinalIgnoreCase) || v.Name.Equals(input, StringComparison.OrdinalIgnoreCase));
-                    if (match != null) { resolvedFullName = match.Name; return true; }
-                }
-                else
-                {
-                    var dt = GetTableOrFallback("Applicant");
-                    foreach (DataRow r in dt.Rows)
-                    {
-                        string n = r["applicant_name"]?.ToString() ?? "";
-                        string c = r["applicant_contact_info"]?.ToString() ?? "";
-                        if (n.Equals(input, StringComparison.OrdinalIgnoreCase) || c.Equals(input, StringComparison.OrdinalIgnoreCase))
-                        {
-                            resolvedFullName = n;
-                            return true;
-                        }
-                    }
-                }
-            }
-
-            // Allow demo login if email format provided
-            if (input.Contains('@'))
-            {
-                resolvedFullName = CultureInfo.CurrentCulture.TextInfo.ToTitleCase(input.Split('@')[0].Replace('.', ' '));
-                return true;
-            }
-            return false;
         }
 
         // ====================================================================
@@ -596,40 +471,12 @@ namespace ScholarshipTracker.WinForms.Shared
             {
                 using var conn = new SqlConnection(_connectionString);
                 conn.Open();
-                const string sql = @"
-                    SELECT a.application_id,
-                           ISNULL(a.applicant_id, 7) AS applicant_id,
-                           ISNULL(ap.applicant_name, 'Rjay Barbero') AS applicant_name,
-                           ISNULL(ap.applicant_program, 'BS Information Technology') AS applicant_program,
-                           ISNULL(a.scholarship_id, 1) AS scholarship_id,
-                           ISNULL(s.scholarship_name, 'CHED Merit Scholarship Program') AS scholarship_name,
-                           ISNULL(s.sponsor, 'Government') AS sponsor,
-                           a.submission_date,
-                           ISNULL(a.application_status, 'Pending') AS application_status
-                    FROM Application a
-                    LEFT JOIN Applicant ap ON a.applicant_id = ap.applicant_id
-                    LEFT JOIN Scholarship s ON a.scholarship_id = s.scholarship_id
-                    ORDER BY a.application_id DESC;";
+                string sql = BuildApplicationSelectSql(conn, scopeToApplicant: false, filterById: false);
                 using var cmd = new SqlCommand(sql, conn);
                 using var rdr = cmd.ExecuteReader();
                 var list = new List<ApplicationItem>();
                 while (rdr.Read())
-                {
-                    int appId = rdr.GetInt32(0);
-                    int applicantId = rdr.GetInt32(1);
-                    string applicantName = rdr.GetString(2);
-                    string program = rdr.GetString(3);
-                    int schId = rdr.GetInt32(4);
-                    string schName = rdr.GetString(5);
-                    string sponsor = rdr.GetString(6);
-                    string submitted = rdr.IsDBNull(7) ? DateTime.Today.ToString("yyyy-MM-dd") : rdr.GetDateTime(7).ToString("yyyy-MM-dd");
-                    string status = rdr.GetString(8);
-                    string code = $"APP-2026-{appId:D4}";
-
-                    list.Add(new ApplicationItem(
-                        appId, code, applicantId, applicantName, program, schId, schName, sponsor,
-                        submitted, status, $"Status: {status} (ScholarshipTrackerDB)", 3, 3));
-                }
+                    list.Add(ReadApplication(rdr));
                 return list;
             }
             catch
@@ -638,19 +485,197 @@ namespace ScholarshipTracker.WinForms.Shared
             }
         }
 
-        public (bool SavedToSql, string Message) SubmitApplication(int applicantId, int scholarshipId, string applicantName, string scholarshipTitle)
+        public ApplicantProfileItem GetApplicantProfile(long authenticatedAccountId)
         {
+            if (authenticatedAccountId <= 0)
+                throw new InvalidOperationException("A valid authenticated applicant account is required.");
+
             try
             {
                 using var conn = new SqlConnection(_connectionString);
                 conn.Open();
                 const string sql = @"
-                    INSERT INTO Application (applicant_id, scholarship_id, submission_date, application_status)
-                    VALUES (@aid, @sid, CAST(GETDATE() AS date), 'Pending');";
+                    SELECT applicant.applicant_id, applicant.applicant_name, applicant.applicant_age,
+                           applicant.applicant_contact_info, applicant.applicant_program, applicant.applicant_gpa,
+                           applicant.current_school, applicant.family_background
+                    FROM dbo.AuthAccount AS account
+                    INNER JOIN dbo.Applicant AS applicant ON applicant.applicant_id = account.applicant_id
+                    WHERE account.account_id = @accountId AND account.role = 'Applicant' AND account.is_active = 1;";
                 using var cmd = new SqlCommand(sql, conn);
-                cmd.Parameters.AddWithValue("@aid", applicantId);
-                cmd.Parameters.AddWithValue("@sid", scholarshipId);
-                cmd.ExecuteNonQuery();
+                cmd.Parameters.AddWithValue("@accountId", authenticatedAccountId);
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read())
+                    throw new InvalidOperationException("The authenticated applicant profile was not found or is no longer active.");
+
+                return new ApplicantProfileItem(
+                    reader.GetInt32(0),
+                    reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                    reader.IsDBNull(2) ? 0 : reader.GetInt32(2),
+                    reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                    reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                    reader.IsDBNull(5) ? 0m : reader.GetDecimal(5),
+                    reader.IsDBNull(6) ? string.Empty : reader.GetString(6),
+                    reader.IsDBNull(7) ? string.Empty : reader.GetString(7));
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The applicant profile could not be loaded from the authentication database.", ex);
+            }
+        }
+
+        public List<ApplicationItem> GetApplicationsForApplicant(long authenticatedAccountId)
+        {
+            if (authenticatedAccountId <= 0)
+                throw new InvalidOperationException("A valid authenticated applicant account is required.");
+
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                string sql = BuildApplicationSelectSql(conn, scopeToApplicant: true, filterById: false);
+                using var cmd = new SqlCommand(sql, conn);
+                cmd.Parameters.AddWithValue("@accountId", authenticatedAccountId);
+                using var reader = cmd.ExecuteReader();
+                var applications = new List<ApplicationItem>();
+                while (reader.Read())
+                    applications.Add(ReadApplication(reader));
+                return applications;
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The authenticated applicant's applications could not be loaded.", ex);
+            }
+        }
+
+        public ApplicationItem? GetApplicationForApplicant(long authenticatedAccountId, int applicationId)
+        {
+            if (authenticatedAccountId <= 0 || applicationId <= 0)
+                throw new InvalidOperationException("A valid authenticated applicant account and application are required.");
+
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                string sql = BuildApplicationSelectSql(conn, scopeToApplicant: true, filterById: true);
+                using var cmd = new SqlCommand(sql, conn);
+                cmd.Parameters.AddWithValue("@accountId", authenticatedAccountId);
+                cmd.Parameters.AddWithValue("@applicationId", applicationId);
+                using var reader = cmd.ExecuteReader();
+                return reader.Read() ? ReadApplication(reader) : null;
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The requested application could not be verified for this account.", ex);
+            }
+        }
+
+        private static string BuildApplicationSelectSql(SqlConnection connection, bool scopeToApplicant, bool filterById)
+        {
+            bool legacyApplicationSchema = HasColumn(connection, "dbo.Application", "submitted_date");
+            bool legacyScholarshipSchema = HasColumn(connection, "dbo.Scholarship", "title");
+            string submittedColumn = legacyApplicationSchema ? "a.submitted_date" : "a.submission_date";
+            string statusColumn = legacyApplicationSchema ? "a.status" : "a.application_status";
+            string scholarshipNameColumn = legacyScholarshipSchema ? "s.title" : "s.scholarship_name";
+            string sponsorColumn = legacyScholarshipSchema ? "s.provider" : "s.sponsor";
+            string codeColumn = HasColumn(connection, "dbo.Application", "application_code")
+                ? "COALESCE(NULLIF(a.application_code, ''), CONCAT('APP-2026-', RIGHT('0000' + CONVERT(varchar(20), a.application_id), 4)))"
+                : "CONCAT('APP-2026-', RIGHT('0000' + CONVERT(varchar(20), a.application_id), 4))";
+            string notesColumn = HasColumn(connection, "dbo.Application", "remarks")
+                ? "ISNULL(a.remarks, CONCAT('Status: ', ISNULL(" + statusColumn + ", 'Pending'), ' (ScholarshipTrackerDB)'))"
+                : "CONCAT('Status: ', ISNULL(" + statusColumn + ", 'Pending'), ' (ScholarshipTrackerDB)')";
+            string accountJoin = scopeToApplicant
+                ? @"INNER JOIN dbo.AuthAccount AS account
+                        ON account.account_id = @accountId AND account.role = 'Applicant'
+                       AND account.is_active = 1 AND account.applicant_id = a.applicant_id"
+                : string.Empty;
+            string applicationFilter = filterById ? "WHERE a.application_id = @applicationId" : string.Empty;
+
+            return $@"
+                SELECT a.application_id, {codeColumn} AS application_code, a.applicant_id,
+                       ISNULL(ap.applicant_name, '') AS applicant_name,
+                       ISNULL(ap.applicant_program, '') AS applicant_program,
+                       a.scholarship_id, ISNULL({scholarshipNameColumn}, 'Scholarship') AS scholarship_name,
+                       ISNULL({sponsorColumn}, '') AS sponsor, {submittedColumn} AS submitted_date,
+                       ISNULL({statusColumn}, 'Pending') AS application_status, {notesColumn} AS reviewer_notes
+                FROM dbo.Application AS a
+                {accountJoin}
+                INNER JOIN dbo.Applicant AS ap ON ap.applicant_id = a.applicant_id
+                LEFT JOIN dbo.Scholarship AS s ON s.scholarship_id = a.scholarship_id
+                {applicationFilter}
+                ORDER BY a.application_id DESC;";
+        }
+
+        private static bool HasColumn(SqlConnection connection, string tableName, string columnName)
+        {
+            using var command = new SqlCommand("SELECT CASE WHEN COL_LENGTH(@tableName, @columnName) IS NULL THEN 0 ELSE 1 END;", connection);
+            command.Parameters.AddWithValue("@tableName", tableName);
+            command.Parameters.AddWithValue("@columnName", columnName);
+            return Convert.ToInt32(command.ExecuteScalar()) == 1;
+        }
+
+        private static ApplicationItem ReadApplication(SqlDataReader reader)
+        {
+            int applicationId = reader.GetInt32(0);
+            string code = reader.IsDBNull(1) ? $"APP-2026-{applicationId:D4}" : reader.GetString(1);
+            int applicantId = reader.GetInt32(2);
+            string applicantName = reader.IsDBNull(3) ? string.Empty : reader.GetString(3);
+            string program = reader.IsDBNull(4) ? string.Empty : reader.GetString(4);
+            int scholarshipId = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
+            string scholarshipName = reader.IsDBNull(6) ? "Scholarship" : reader.GetString(6);
+            string sponsor = reader.IsDBNull(7) ? string.Empty : reader.GetString(7);
+            string submitted = reader.IsDBNull(8) ? string.Empty : reader.GetValue(8) is DateTime date
+                ? date.ToString("yyyy-MM-dd")
+                : Convert.ToString(reader.GetValue(8), CultureInfo.InvariantCulture) ?? string.Empty;
+            string status = reader.IsDBNull(9) ? "Pending" : reader.GetString(9);
+            string notes = reader.IsDBNull(10) ? $"Status: {status} (ScholarshipTrackerDB)" : reader.GetString(10);
+            return new ApplicationItem(applicationId, code, applicantId, applicantName, program,
+                scholarshipId, scholarshipName, sponsor, submitted, status, notes, 3, 3);
+        }
+
+        public (bool SavedToSql, string Message) SubmitApplication(long authenticatedAccountId, int scholarshipId, string applicantName, string scholarshipTitle)
+        {
+            if (authenticatedAccountId <= 0)
+                throw new InvalidOperationException("A valid authenticated applicant account is required to submit an application.");
+
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                bool legacyApplicationSchema = HasColumn(conn, "dbo.Application", "submitted_date");
+                string submittedColumn = legacyApplicationSchema ? "submitted_date" : "submission_date";
+                string statusColumn = legacyApplicationSchema ? "status" : "application_status";
+                var insertColumns = new List<string> { "applicant_id", "scholarship_id", submittedColumn, statusColumn };
+                var selectValues = new List<string> { "account.applicant_id", "@scholarshipId", legacyApplicationSchema ? "CONVERT(varchar(10), GETDATE(), 23)" : "CAST(GETDATE() AS date)", "'Pending'" };
+                string applicationCode = $"APP-{DateTime.Now.Year}-{Guid.NewGuid():N}";
+                if (HasColumn(conn, "dbo.Application", "application_code"))
+                {
+                    insertColumns.Insert(0, "application_code");
+                    selectValues.Insert(0, "@applicationCode");
+                }
+                bool hasRemarks = HasColumn(conn, "dbo.Application", "remarks");
+                if (hasRemarks)
+                {
+                    insertColumns.Add("remarks");
+                    selectValues.Add("@remarks");
+                }
+
+                string sql = $@"
+                    INSERT INTO dbo.Application ({string.Join(", ", insertColumns)})
+                    OUTPUT INSERTED.applicant_id
+                    SELECT {string.Join(", ", selectValues)}
+                    FROM dbo.AuthAccount AS account
+                    WHERE account.account_id = @accountId AND account.role = 'Applicant' AND account.is_active = 1;";
+                using var cmd = new SqlCommand(sql, conn);
+                cmd.Parameters.AddWithValue("@accountId", authenticatedAccountId);
+                cmd.Parameters.AddWithValue("@scholarshipId", scholarshipId);
+                if (insertColumns.Contains("application_code"))
+                    cmd.Parameters.AddWithValue("@applicationCode", applicationCode);
+                if (hasRemarks)
+                    cmd.Parameters.AddWithValue("@remarks", "Submitted via Applicant Portal.");
+                object? result = cmd.ExecuteScalar();
+                if (result is null || result == DBNull.Value)
+                    throw new InvalidOperationException("The authenticated applicant account is invalid or inactive.");
+                int applicantId = Convert.ToInt32(result);
 
                 AddRoleNotification(PortalRole.Applicant, new NotificationItem(
                     0, applicantId, "Application submitted", $"Your application for {scholarshipTitle} was saved to ScholarshipTrackerDB.", "Applications", "Just now", true));
@@ -659,14 +684,9 @@ namespace ScholarshipTracker.WinForms.Shared
 
                 return (true, $"Application for {scholarshipTitle} saved to SQL Server (dbo.Application).");
             }
-            catch (Exception ex)
+            catch (SqlException ex)
             {
-                int nextId = _fallbackApplications.Count > 0 ? _fallbackApplications.Max(a => a.ApplicationId) + 1 : 1;
-                _fallbackApplications.Insert(0, new ApplicationItem(
-                    nextId, $"APP-2026-{nextId:D4}", applicantId, applicantName, "BS Information Technology",
-                    scholarshipId, scholarshipTitle, "Sponsor", DateTime.Today.ToString("yyyy-MM-dd"),
-                    "Pending", "Submitted via Applicant Portal.", 3, 3));
-                return (false, $"SQL offline ({ex.Message.Split('\n')[0]}). Application saved to local session.");
+                throw new InvalidOperationException("The application could not be submitted to the database.", ex);
             }
         }
 

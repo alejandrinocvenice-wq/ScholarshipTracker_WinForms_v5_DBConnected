@@ -10,28 +10,34 @@ using ScholarshipTracker.WinForms.Portals.Validator;
 
 namespace ScholarshipTracker.WinForms.Shared
 {
-    public enum AuthScreenMode { Landing, SignIn, CreateAccount, ResetPassword, NewPassword }
+    public enum AuthScreenMode { Landing, SignIn, CreateAccount, VerifyStaff, ResetPassword, NewPassword }
 
     public class PortalLandingForm : Form
     {
         private readonly DatabaseRepository _repo = new();
+        private readonly AuthenticationService _authentication = new();
         private AuthScreenMode _mode = AuthScreenMode.Landing;
-        private ComboBox _cmbRole = null!;
         private TextBox _txtFullName = null!;
         private TextBox _txtEmail = null!;
         private TextBox _txtPassword = null!;
         private TextBox _txtConfirmPassword = null!;
+        private TextBox _txtVerificationCode = null!;
+        private TextBox _txtResetCode = null!;
         private TextBox _txtNewPassword = null!;
+        private TextBox _txtConfirmNewPassword = null!;
         private readonly PortalRole _role;
-        private readonly Func<string, Form> _createWorkspaceForm;
+        private readonly Func<AuthenticatedAccount, Form> _createWorkspaceForm;
+        private string _pendingEmail = string.Empty;
+        private string _noticeMessage = string.Empty;
+        private bool _noticeIsError;
 
-        public PortalLandingForm(PortalRole role, Func<string, Form> createWorkspaceForm)
+        public PortalLandingForm(PortalRole role, Func<AuthenticatedAccount, Form> createWorkspaceForm)
         {
             _role = role;
             _createWorkspaceForm = createWorkspaceForm;
             Text = "Scholarship Tracker — Portal";
             Size = new Size(1320, 820);
-            MinimumSize = new Size(1120, 720);
+            MinimumSize = new Size(980, 700);
             StartPosition = FormStartPosition.CenterScreen;
             DoubleBuffered = true;
             RenderScreen();
@@ -201,10 +207,11 @@ namespace ScholarshipTracker.WinForms.Shared
 
         private void BuildSplitAuthView()
         {
+            int heroWidth = Math.Min(540, Math.Max(390, ClientSize.Width * 42 / 100));
             var leftHero = new Panel
             {
                 Dock = DockStyle.Left,
-                Width = 540,
+                Width = heroWidth,
                 BackColor = ThemeManager.HeroPurpleBg,
                 Padding = new Padding(44, 36, 44, 36)
             };
@@ -212,9 +219,8 @@ namespace ScholarshipTracker.WinForms.Shared
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 using var brush = new SolidBrush(ThemeManager.HeroPurpleCircle);
-                e.Graphics.FillEllipse(brush, 120, 140, 320, 320);
+                e.Graphics.FillEllipse(brush, Math.Max(40, (leftHero.Width - 320) / 2), 140, 320, 320);
             };
-
             leftHero.Controls.Add(new Label
             {
                 Text = "Scholarship Tracker   |   YOUR NEXT STEP STARTS HERE",
@@ -223,7 +229,6 @@ namespace ScholarshipTracker.WinForms.Shared
                 AutoSize = true,
                 Location = new Point(44, 36)
             });
-
             var lnkHome = new LinkLabel
             {
                 Text = "← Back to home",
@@ -234,7 +239,6 @@ namespace ScholarshipTracker.WinForms.Shared
             };
             lnkHome.Click += (s, e) => { _mode = AuthScreenMode.Landing; RenderScreen(); };
             leftHero.Controls.Add(lnkHome);
-
             leftHero.Controls.Add(new Label
             {
                 Text = "A CLEARER PATH TO YOUR FUTURE",
@@ -243,46 +247,47 @@ namespace ScholarshipTracker.WinForms.Shared
                 AutoSize = true,
                 Location = new Point(44, 220)
             });
-
             leftHero.Controls.Add(new Label
             {
-                Text = _mode == AuthScreenMode.CreateAccount
-                    ? "Make room for brighter\nopportunities."
-                    : "Welcome back to your\nnext opportunity.",
+                Text = _mode == AuthScreenMode.CreateAccount ? "Make room for brighter\nopportunities." : "Welcome back to your\nnext opportunity.",
                 ForeColor = Color.White,
                 Font = new Font("Segoe UI", 25f, FontStyle.Bold),
-                Size = new Size(452, 112),
+                Size = new Size(leftHero.Width - 88, 112),
                 Location = new Point(44, 248)
             });
-
             leftHero.Controls.Add(new Label
             {
                 Text = _mode == AuthScreenMode.CreateAccount
                     ? "Create your account to register in ScholarshipTrackerDB and manage your applications."
-                    : "Sign in using any seeded or newly registered account in ScholarshipTrackerDB.",
+                    : "Sign in with your registered email and password to open your assigned Scholarship Tracker workspace.",
                 ForeColor = Color.FromArgb(243, 232, 255),
                 Font = new Font("Segoe UI", 10.5f),
-                Size = new Size(452, 100),
+                Size = new Size(leftHero.Width - 88, 100),
                 Location = new Point(44, 374)
             });
 
             var rightPanel = new Panel
             {
                 Dock = DockStyle.Fill,
+                AutoScroll = true,
                 BackColor = Color.FromArgb(248, 249, 252)
             };
-
-            var card = new Panel
+            int cardHeight = _mode switch
             {
-                Size = new Size(450, 660),
-                BackColor = Color.White
+                AuthScreenMode.CreateAccount => 590,
+                AuthScreenMode.VerifyStaff => 410,
+                AuthScreenMode.ResetPassword => 410,
+                AuthScreenMode.NewPassword => 520,
+                _ => 470
             };
-            rightPanel.Resize += (s, e) =>
+            var card = new Panel { Size = new Size(450, cardHeight), BackColor = Color.White };
+            void PositionCard()
             {
                 card.Location = new Point(
-                    Math.Max(20, (rightPanel.Width - card.Width) / 2),
-                    Math.Max(20, (rightPanel.Height - card.Height) / 2));
-            };
+                    Math.Max(16, (rightPanel.ClientSize.Width - card.Width) / 2),
+                    Math.Max(16, (rightPanel.ClientSize.Height - card.Height) / 2));
+            }
+            rightPanel.Resize += (s, e) => PositionCard();
 
             card.Controls.Add(new Label
             {
@@ -292,168 +297,163 @@ namespace ScholarshipTracker.WinForms.Shared
                 AutoSize = true,
                 Location = new Point(36, 20)
             });
-
             string titleText = _mode switch
             {
                 AuthScreenMode.CreateAccount => "Create your account",
+                AuthScreenMode.VerifyStaff => "Verify your staff account",
                 AuthScreenMode.ResetPassword => "Reset your password",
                 AuthScreenMode.NewPassword => "Enter new password",
                 _ => "Welcome back"
             };
             string subText = _mode switch
             {
-                AuthScreenMode.CreateAccount => "Register a new user account directly into ScholarshipTrackerDB.",
-                AuthScreenMode.ResetPassword => "Enter your email address to reset it.",
-                AuthScreenMode.NewPassword => "Your new password must be different from previous used passwords.",
+                AuthScreenMode.CreateAccount => "Applicant is the default role. Existing staff roles are verified against database records.",
+                AuthScreenMode.VerifyStaff => "Enter the one-time code sent to your registered staff email address.",
+                AuthScreenMode.ResetPassword => "Enter your registered email address to receive a reset code.",
+                AuthScreenMode.NewPassword => "Enter the reset code from your email and choose a new password.",
                 _ => "Sign in to continue to your Scholarship Tracker workspace."
             };
-
-            card.Controls.Add(new Label { Text = titleText, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 18.5f, FontStyle.Bold), AutoSize = true, Location = new Point(36, 42) });
-            card.Controls.Add(new Label { Text = subText, ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 9f), Size = new Size(378, 34), Location = new Point(36, 78) });
-
-            card.Controls.Add(new Label { Text = "Role Workspace (Database Tables)", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), AutoSize = true, Location = new Point(36, 118) });
-            _cmbRole = new ComboBox
+            card.Controls.Add(new Label
             {
-                Location = new Point(36, 138),
-                Size = new Size(378, 30),
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = new Font("Segoe UI", 9.5f)
-            };
-            _cmbRole.Items.AddRange(new object[]
-            {
-                "Applicant — Rjay Barbero (dbo.Applicant)",
-                "Moderator — Edrei Julieanne (dbo.Moderator)",
-                "Validator — Chantelle Venice Alejandrino (dbo.Validator)",
-                "Administrator — Joel Sulit (dbo.Admin)"
+                Text = titleText,
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 18.5f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(36, 44)
             });
-            _cmbRole.SelectedIndex = 0;
-
-            int yOffset = 178;
-            _txtFullName = new TextBox
+            card.Controls.Add(new Label
             {
-                PlaceholderText = "Enter your full name (e.g., Juan Dela Cruz)",
-                Location = new Point(36, 198),
-                Size = new Size(378, 30),
-                Font = new Font("Segoe UI", 9.5f),
-                BorderStyle = BorderStyle.FixedSingle
-            };
+                Text = subText,
+                ForeColor = ThemeManager.TextSecondary,
+                Font = new Font("Segoe UI", 9f),
+                Size = new Size(378, 42),
+                Location = new Point(36, 82)
+            });
 
-            if (_mode == AuthScreenMode.CreateAccount)
+            TextBox AddField(string label, string placeholder, int top, bool password = false, string value = "")
             {
-                card.Controls.Add(new Label { Text = "Full Name", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), AutoSize = true, Location = new Point(36, 178) });
-                card.Controls.Add(_txtFullName);
-                yOffset = 236;
+                card.Controls.Add(new Label
+                {
+                    Text = label,
+                    ForeColor = ThemeManager.TextPrimary,
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    AutoSize = true,
+                    Location = new Point(36, top)
+                });
+                var textBox = new TextBox
+                {
+                    Text = value,
+                    PlaceholderText = placeholder,
+                    UseSystemPasswordChar = password,
+                    Location = new Point(36, top + 22),
+                    Size = new Size(378, 30),
+                    MaxLength = password ? 128 : label == "Full Name" ? 100 : label.Contains("Email", StringComparison.Ordinal) ? 254 : 100,
+                    Font = new Font("Segoe UI", 9.5f),
+                    BorderStyle = BorderStyle.FixedSingle
+                };
+                card.Controls.Add(textBox);
+                return textBox;
             }
 
-            card.Controls.Add(new Label { Text = "Email or Full Name", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), AutoSize = true, Location = new Point(36, yOffset) });
-            _txtEmail = new TextBox
-            {
-                Text = "Rjay Barbero",
-                Location = new Point(36, yOffset + 20),
-                Size = new Size(378, 30),
-                Font = new Font("Segoe UI", 9.5f),
-                BorderStyle = BorderStyle.FixedSingle
-            };
-
-            _cmbRole.SelectedIndexChanged += (s, e) =>
-            {
-                if (_mode != AuthScreenMode.CreateAccount)
-                {
-                    _txtEmail.Text = _cmbRole.SelectedIndex switch
-                    {
-                        0 => "Rjay Barbero",
-                        1 => "edrei@scholarship.edu.ph",
-                        2 => "chantelle@scholarship.edu.ph",
-                        _ => "joel@scholarship.edu.ph"
-                    };
-                }
-            };
-
-            int passY = yOffset + 60;
-            card.Controls.Add(new Label { Text = _mode == AuthScreenMode.ResetPassword ? "Email Address" : "Password", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), AutoSize = true, Location = new Point(36, passY) });
-            var lnkForgot = new LinkLabel
-            {
-                Text = _mode == AuthScreenMode.ResetPassword ? "← Return back to login page" : _mode == AuthScreenMode.SignIn ? "Forgot password?" : "",
-                LinkColor = ThemeManager.BrandPrimary,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                AutoSize = true,
-                Location = new Point(_mode == AuthScreenMode.ResetPassword ? 226 : 300, passY)
-            };
-            lnkForgot.Click += (s, e) =>
-            {
-                _mode = _mode == AuthScreenMode.ResetPassword ? AuthScreenMode.SignIn : AuthScreenMode.ResetPassword;
-                RenderScreen();
-            };
-
-            var txtPass = new TextBox
-            {
-                Text = _mode == AuthScreenMode.ResetPassword ? "" : "••••••••••••",
-                UseSystemPasswordChar = _mode != AuthScreenMode.ResetPassword,
-                Location = new Point(36, passY + 20),
-                Size = new Size(378, 30),
-                Font = new Font("Segoe UI", 9.5f),
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            _txtPassword = txtPass;
-
-            int currentYPos = passY + 64;
-            var passwordConfirmLabel = new Label { Text = "Confirm Password", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), AutoSize = true, Location = new Point(36, passY + 60) };
-            var txtConfirm = new TextBox
-            {
-                UseSystemPasswordChar = true,
-                Location = new Point(36, passY + 80),
-                Size = new Size(378, 30),
-                Font = new Font("Segoe UI", 9.5f),
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            _txtConfirmPassword = txtConfirm;
-
-            var newPasswordLabel = new Label { Text = "New Password", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), AutoSize = true, Location = new Point(36, 304) };
-            var txtNewPass = new TextBox
-            {
-                UseSystemPasswordChar = true,
-                Location = new Point(36, 324),
-                Size = new Size(378, 30),
-                Font = new Font("Segoe UI", 9.5f),
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            _txtNewPassword = txtNewPass;
-
-            var confirmNewPasswordLabel = new Label { Text = "Confirm New Password", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), AutoSize = true, Location = new Point(36, 364) };
-            var txtConfirmNewPass = new TextBox
-            {
-                UseSystemPasswordChar = true,
-                Location = new Point(36, 384),
-                Size = new Size(378, 30),
-                Font = new Font("Segoe UI", 9.5f),
-                BorderStyle = BorderStyle.FixedSingle
-            };
-
+            _txtFullName = new TextBox();
+            _txtEmail = new TextBox();
+            _txtPassword = new TextBox();
+            _txtConfirmPassword = new TextBox();
+            _txtVerificationCode = new TextBox();
+            _txtResetCode = new TextBox();
+            _txtNewPassword = new TextBox();
+            _txtConfirmNewPassword = new TextBox();
+            int statusTop;
+            int buttonTop;
             if (_mode == AuthScreenMode.CreateAccount)
             {
-                card.Controls.Add(passwordConfirmLabel);
-                card.Controls.Add(txtConfirm);
-                currentYPos = passY + 124;
+                card.Controls.Add(new Label
+                {
+                    Text = "Applicant by default · Staff access requires email verification",
+                    ForeColor = ThemeManager.TextSecondary,
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    AutoSize = true,
+                    Location = new Point(36, 124)
+                });
+                _txtFullName = AddField("Full Name", "Enter your full name", 154);
+                _txtEmail = AddField("Email Address", "name@example.com", 229, value: _pendingEmail);
+                _txtPassword = AddField("Password", "8-128 characters, upper/lowercase and a number", 304, password: true);
+                _txtConfirmPassword = AddField("Confirm Password", "Re-enter your password", 379, password: true);
+                statusTop = 432;
+                buttonTop = 482;
+            }
+            else if (_mode == AuthScreenMode.VerifyStaff)
+            {
+                _txtVerificationCode = AddField("Verification Code", "Enter the code sent to your email", 145);
+                statusTop = 205;
+                buttonTop = 253;
+            }
+            else if (_mode == AuthScreenMode.ResetPassword)
+            {
+                _txtEmail = AddField("Email Address", "name@example.com", 145, value: _pendingEmail);
+                statusTop = 205;
+                buttonTop = 253;
             }
             else if (_mode == AuthScreenMode.NewPassword)
             {
-                card.Controls.Add(newPasswordLabel);
-                card.Controls.Add(txtNewPass);
-                card.Controls.Add(confirmNewPasswordLabel);
-                card.Controls.Add(txtConfirmNewPass);
-                currentYPos = 434;
+                _txtResetCode = AddField("Reset Code", "Paste the code sent to your email", 128);
+                _txtNewPassword = AddField("New Password", "8-128 characters, upper/lowercase and a number", 205, password: true);
+                _txtConfirmNewPassword = AddField("Confirm New Password", "Re-enter your new password", 282, password: true);
+                statusTop = 336;
+                buttonTop = 384;
+            }
+            else
+            {
+                card.Controls.Add(new Label
+                {
+                    Text = "Your role is assigned to your account.",
+                    ForeColor = ThemeManager.TextSecondary,
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    AutoSize = true,
+                    Location = new Point(36, 124)
+                });
+                _txtEmail = AddField("Email or Full Name", "Enter your email or full name", 154, value: _pendingEmail);
+                _txtPassword = AddField("Password", "Enter your password", 229, password: true);
+                var forgotLink = new LinkLabel
+                {
+                    Text = "Forgot password?",
+                    LinkColor = ThemeManager.BrandPrimary,
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    AutoSize = true,
+                    Location = new Point(300, 284)
+                };
+                forgotLink.Click += (s, e) =>
+                {
+                    _pendingEmail = _txtEmail.Text.Trim();
+                    _noticeMessage = string.Empty;
+                    _mode = AuthScreenMode.ResetPassword;
+                    RenderScreen();
+                };
+                card.Controls.Add(forgotLink);
+                statusTop = 312;
+                buttonTop = 361;
             }
 
-            var btnPrimary = new Button
+            var statusLabel = new Label
+            {
+                Text = _noticeMessage,
+                ForeColor = _noticeIsError ? ThemeManager.DangerFg : ThemeManager.SuccessFg,
+                Font = new Font("Segoe UI", 8.5f),
+                Size = new Size(378, 42),
+                Location = new Point(36, statusTop)
+            };
+            card.Controls.Add(statusLabel);
+            var primaryButton = new Button
             {
                 Text = _mode switch
                 {
-                    AuthScreenMode.CreateAccount => "Create Account & Save to DB",
-                    AuthScreenMode.ResetPassword => "Send Reset Link",
+                    AuthScreenMode.CreateAccount => "Create Account",
+                    AuthScreenMode.VerifyStaff => "Verify Staff Account",
+                    AuthScreenMode.ResetPassword => "Send Reset Code",
                     AuthScreenMode.NewPassword => "Update Password",
                     _ => "Sign In"
                 },
-                Location = new Point(36, currentYPos),
+                Location = new Point(36, buttonTop),
                 Size = new Size(378, 40),
                 BackColor = ThemeManager.BrandPrimary,
                 ForeColor = Color.White,
@@ -461,87 +461,135 @@ namespace ScholarshipTracker.WinForms.Shared
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
-            btnPrimary.FlatAppearance.BorderSize = 0;
-            btnPrimary.Click += (s, e) =>
+            primaryButton.FlatAppearance.BorderSize = 0;
+            primaryButton.Click += (s, e) =>
             {
-                if (_mode == AuthScreenMode.ResetPassword) { _mode = AuthScreenMode.NewPassword; RenderScreen(); return; }
-                if (_mode == AuthScreenMode.NewPassword) { _mode = AuthScreenMode.SignIn; RenderScreen(); return; }
-
-                PortalRole selectedRole = _cmbRole.SelectedIndex switch
+                _noticeMessage = string.Empty;
+                _noticeIsError = false;
+                try
                 {
-                    0 => PortalRole.Applicant,
-                    1 => PortalRole.Moderator,
-                    2 => PortalRole.Validator,
-                    _ => PortalRole.Admin
-                };
-
-                if (_mode == AuthScreenMode.CreateAccount)
-                {
-                    if (string.IsNullOrWhiteSpace(_txtFullName.Text) || string.IsNullOrWhiteSpace(_txtEmail.Text))
+                    if (_mode == AuthScreenMode.SignIn)
                     {
-                        MessageBox.Show("Please enter your full name and email/contact.", "Registration");
+                        AuthenticatedAccount account = _authentication.Authenticate(_txtEmail.Text, _txtPassword.Text);
+                        string loginIdentity = _txtEmail.Text.Trim();
+                        _pendingEmail = loginIdentity.Contains('@') ? loginIdentity : string.Empty;
+                        LaunchRolePortal(account);
                         return;
                     }
-                    string regName = _txtFullName.Text.Trim();
-                    string regEmail = _txtEmail.Text.Trim();
-                    DatabaseRepository.RegisterUser(selectedRole, regName, regEmail);
-                    LaunchRolePortal(_cmbRole.SelectedIndex, regName);
-                    return;
+                    if (_mode == AuthScreenMode.CreateAccount)
+                    {
+                        if (_txtPassword.Text != _txtConfirmPassword.Text)
+                            throw new InvalidOperationException("The passwords do not match.");
+                        string newAccountName = _txtFullName.Text.Trim();
+                        string newAccountEmail = _txtEmail.Text.Trim();
+                        AccountRegistrationResult registration = _authentication.CreateAccount(newAccountName, newAccountEmail, _txtPassword.Text);
+                        _pendingEmail = newAccountEmail;
+                        if (registration.RequiresEmailVerification)
+                        {
+                            _mode = AuthScreenMode.VerifyStaff;
+                            _noticeMessage = $"A verification code was sent to {newAccountEmail}. It expires in 15 minutes.";
+                            RenderScreen();
+                            return;
+                        }
+                        _mode = AuthScreenMode.SignIn;
+                        _noticeMessage = "Your Applicant account was created successfully.";
+                        RenderScreen();
+                        LaunchRolePortal(registration.Account ?? throw new InvalidOperationException("The new account identity could not be loaded."));
+                        return;
+                    }
+                    if (_mode == AuthScreenMode.VerifyStaff)
+                    {
+                        _authentication.VerifyStaffAccount(_txtVerificationCode.Text);
+                        _mode = AuthScreenMode.SignIn;
+                        _noticeMessage = "Your staff account is verified. Sign in with your new password.";
+                        RenderScreen();
+                        return;
+                    }
+                    if (_mode == AuthScreenMode.ResetPassword)
+                    {
+                        _pendingEmail = _txtEmail.Text.Trim();
+                        if (!_authentication.RequestPasswordReset(_pendingEmail))
+                            throw new InvalidOperationException("No active account was found for this email address.");
+                        _noticeMessage = "A reset code was sent to your email. It expires in 15 minutes.";
+                        _mode = AuthScreenMode.NewPassword;
+                        RenderScreen();
+                        return;
+                    }
+                    if (_txtNewPassword.Text != _txtConfirmNewPassword.Text)
+                        throw new InvalidOperationException("The new passwords do not match.");
+                    _authentication.ResetPassword(_txtResetCode.Text, _txtNewPassword.Text);
+                    _mode = AuthScreenMode.SignIn;
+                    _noticeMessage = "Your password was updated. Sign in with your new password.";
+                    _noticeIsError = false;
+                    RenderScreen();
                 }
-
-                if (_repo.ValidateSignIn(selectedRole, _txtEmail.Text, out string resolvedName))
+                catch (InvalidOperationException ex)
                 {
-                    LaunchRolePortal(_cmbRole.SelectedIndex, resolvedName);
+                    _noticeMessage = ex.Message;
+                    _noticeIsError = true;
+                    statusLabel.Text = _noticeMessage;
+                    statusLabel.ForeColor = ThemeManager.DangerFg;
                 }
-                else
+            };
+            card.Controls.Add(primaryButton);
+
+            if (_mode is AuthScreenMode.SignIn or AuthScreenMode.CreateAccount)
+            {
+                var switchLink = new LinkLabel
                 {
-                    MessageBox.Show("Account not found in database. Please check your email/name or create an account.", "Sign In");
-                }
-            };
-
-            var btnSecondary = new Button
-            {
-                Text = _mode == AuthScreenMode.CreateAccount
-                    ? "Already have an account? Sign In"
-                    : "Don't have an account? Create an account",
-                Location = new Point(36, currentYPos + 52),
-                Size = new Size(378, 34),
-                BackColor = Color.FromArgb(241, 245, 249),
-                ForeColor = ThemeManager.TextPrimary,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                Cursor = Cursors.Hand
-            };
-            btnSecondary.FlatAppearance.BorderSize = 0;
-            btnSecondary.Click += (s, e) =>
-            {
-                _mode = _mode == AuthScreenMode.CreateAccount ? AuthScreenMode.SignIn : AuthScreenMode.CreateAccount;
-                RenderScreen();
-            };
-            btnSecondary.Visible = _mode != AuthScreenMode.ResetPassword && _mode != AuthScreenMode.NewPassword;
-
-            if (_mode == AuthScreenMode.SignIn || _mode == AuthScreenMode.CreateAccount)
-                card.Controls.AddRange(new Control[] { _cmbRole, _txtEmail, lnkForgot, txtPass, btnPrimary, btnSecondary });
-            else if (_mode == AuthScreenMode.ResetPassword)
-                card.Controls.AddRange(new Control[] { _cmbRole, _txtEmail, lnkForgot, btnPrimary });
+                    Text = _mode == AuthScreenMode.CreateAccount ? "Already have an account? Sign in" : "Don't have an account? Create one",
+                    LinkColor = ThemeManager.BrandPrimary,
+                    Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                    AutoSize = true,
+                    Location = new Point(36, buttonTop + 51)
+                };
+                switchLink.Click += (s, e) =>
+                {
+                    _pendingEmail = _txtEmail.Text.Trim();
+                    _noticeMessage = string.Empty;
+                    _mode = _mode == AuthScreenMode.CreateAccount ? AuthScreenMode.SignIn : AuthScreenMode.CreateAccount;
+                    RenderScreen();
+                };
+                card.Controls.Add(switchLink);
+            }
             else
-                card.Controls.AddRange(new Control[] { txtNewPass, txtConfirmNewPass, btnPrimary });
-            rightPanel.Controls.Add(card);
+            {
+                var returnLink = new LinkLabel
+                {
+                    Text = "← Return to sign in",
+                    LinkColor = ThemeManager.BrandPrimary,
+                    Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                    AutoSize = true,
+                    Location = new Point(36, buttonTop + 51)
+                };
+                returnLink.Click += (s, e) =>
+                {
+                    _noticeMessage = string.Empty;
+                    _mode = AuthScreenMode.SignIn;
+                    RenderScreen();
+                };
+                card.Controls.Add(returnLink);
+            }
 
+            rightPanel.Controls.Add(card);
+            PositionCard();
             Controls.Add(rightPanel);
             Controls.Add(leftHero);
         }
 
-        private void LaunchRolePortal(int roleIdx, string userName)
+        private void LaunchRolePortal(AuthenticatedAccount account)
         {
-            string initials = MakeInitials(userName);
-            Form target = roleIdx switch
-            {
-                0 => new ApplicantPortalForm(userName, initials),
-                1 => new ModeratorPortalForm(userName, initials),
-                2 => new ValidatorPortalForm(userName, initials),
-                _ => new AdminPortalForm(userName, initials)
-            };
+            string initials = MakeInitials(account.DisplayName);
+            Form target = account.Role == _role
+                ? _createWorkspaceForm(account)
+                : account.Role switch
+                {
+                    PortalRole.Applicant => new ApplicantPortalForm(account, initials),
+                    PortalRole.Moderator => new ModeratorPortalForm(account.DisplayName, initials),
+                    PortalRole.Validator => new ValidatorPortalForm(account.DisplayName, initials),
+                    PortalRole.Admin => new AdminPortalForm(account.DisplayName, initials),
+                    _ => throw new InvalidOperationException("This account has an unsupported role.")
+                };
             target.FormClosed += (s, e) => Show();
             Hide();
             target.Show();

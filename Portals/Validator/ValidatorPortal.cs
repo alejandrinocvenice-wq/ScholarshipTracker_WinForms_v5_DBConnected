@@ -9,7 +9,7 @@ public static class ValidatorPortalFlow
     {
         return new PortalLandingForm(
             PortalRole.Validator,
-            user => new ValidatorPortalForm(user, GetInitials(user)));
+            account => new ValidatorPortalForm(account.DisplayName, GetInitials(account.DisplayName)));
     }
 
     private static string GetInitials(string name)

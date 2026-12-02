@@ -17,14 +17,16 @@ namespace ScholarshipTracker.WinForms.Shared
         private readonly string _rolePrefix;
         protected string UserName { get; }
         protected string UserInitials { get; }
+        protected long AuthenticatedAccountId { get; }
         private readonly Dictionary<string, Button> _navButtons = new();
         private string _activeNavKey = "Dashboard";
 
-        protected RoleWorkspaceForm(string rolePrefix, string userName, string userInitials)
+        protected RoleWorkspaceForm(string rolePrefix, string userName, string userInitials, long authenticatedAccountId = 0)
         {
             _rolePrefix = rolePrefix;
             UserName = userName;
             UserInitials = userInitials;
+            AuthenticatedAccountId = authenticatedAccountId;
 
             Text = $"Scholarship Tracker — {rolePrefix} Portal";
             Size = new Size(1460, 920);

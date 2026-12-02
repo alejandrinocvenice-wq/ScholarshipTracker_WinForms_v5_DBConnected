@@ -12,44 +12,21 @@ namespace ScholarshipTracker.WinForms.Portals.Applicant
     {
         private readonly DatabaseRepository _repo = new();
 
-        public ApplicantPortalForm(string name, string initials)
-            : base("Applicant", name, initials) { }
-
-        private (int Id, string Name, int Age, string Contact, string Program, decimal Gpa, string School, string FamilyBg) GetCurrentApplicantProfile()
+        public ApplicantPortalForm(AuthenticatedAccount account, string initials)
+            : base("Applicant", account.DisplayName, initials, GetAuthenticatedAccountId(account))
         {
-            var dt = _repo.GetTableOrFallback("Applicant");
-            foreach (DataRow r in dt.Rows)
-            {
-                string n = r["applicant_name"]?.ToString() ?? "";
-                if (n.Equals(UserName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return (
-                        Convert.ToInt32(r["applicant_id"]),
-                        n,
-                        Convert.ToInt32(r["applicant_age"]),
-                        r["applicant_contact_info"]?.ToString() ?? "09171234507",
-                        r["applicant_program"]?.ToString() ?? "BS Information Technology",
-                        Convert.ToDecimal(r["applicant_gpa"]),
-                        r["current_school"]?.ToString() ?? "Pamantasan ng Lungsod ng Valenzuela",
-                        r["family_background"]?.ToString() ?? ""
-                    );
-                }
-            }
-            if (dt.Rows.Count > 0)
-            {
-                DataRow r = dt.Rows[0];
-                return (
-                    Convert.ToInt32(r["applicant_id"]),
-                    UserName,
-                    Convert.ToInt32(r["applicant_age"]),
-                    r["applicant_contact_info"]?.ToString() ?? "09171234507",
-                    r["applicant_program"]?.ToString() ?? "BS Information Technology",
-                    Convert.ToDecimal(r["applicant_gpa"]),
-                    r["current_school"]?.ToString() ?? "Pamantasan ng Lungsod ng Valenzuela",
-                    r["family_background"]?.ToString() ?? "Registered student applicant"
-                );
-            }
-            return (7, UserName, 19, "09171234507", "BS Information Technology", 1.50m, "Pamantasan ng Lungsod ng Valenzuela", "Supported by parents with limited income");
+        }
+
+        private static long GetAuthenticatedAccountId(AuthenticatedAccount account)
+        {
+            if (account.AccountId <= 0 || account.Role != PortalRole.Applicant || !account.ApplicantId.HasValue)
+                throw new InvalidOperationException("A valid authenticated Applicant account is required to open this workspace.");
+            return account.AccountId;
+        }
+
+        private ApplicantProfileItem GetCurrentApplicantProfile()
+        {
+            return _repo.GetApplicantProfile(AuthenticatedAccountId);
         }
 
         protected override System.Collections.Generic.IEnumerable<(string Section, string Key, string Label)> GetNavigationItems() => new[]
@@ -78,7 +55,7 @@ namespace ScholarshipTracker.WinForms.Portals.Applicant
         private Control BuildDashboardView()
         {
             var p = new Panel { AutoScroll = true };
-            var apps = _repo.GetApplications();
+            var apps = _repo.GetApplicationsForApplicant(AuthenticatedAccountId);
             var scholarships = _repo.GetScholarships();
             int totalSent = apps.Count;
             int inProgress = apps.Count(a => a.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase) || a.Status.Equals("Under Review", StringComparison.OrdinalIgnoreCase));
@@ -331,65 +308,87 @@ namespace ScholarshipTracker.WinForms.Portals.Applicant
         private void ShowApplicationForm(ScholarshipItem item)
         {
             var profile = GetCurrentApplicantProfile();
+            Rectangle workingArea = Screen.FromControl(this).WorkingArea;
+            int formWidth = Math.Min(960, Math.Max(560, workingArea.Width - 48));
+            int formHeight = Math.Min(860, Math.Max(480, workingArea.Height - 64));
             var form = new Form
             {
                 Text = $"Apply for {item.Title}",
-                Width = 660,
-                Height = 640,
+                ClientSize = new Size(formWidth, formHeight),
+                MinimumSize = new Size(Math.Min(680, formWidth), Math.Min(560, formHeight)),
+                FormBorderStyle = FormBorderStyle.Sizable,
                 StartPosition = FormStartPosition.CenterParent,
                 BackColor = ThemeManager.AppBg
             };
 
-            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-            scroll.Controls.Add(new Label { Text = $"Scholarship Application — {item.Title}", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 13.5f, FontStyle.Bold), AutoSize = true, MaximumSize = new Size(610, 0), Location = new Point(16, 16) });
-
-            var card1 = CreateCard(16, 62, 610, 175, "Applicant & Academic Profile (from dbo.Applicant)", $"Applicant ID #{profile.Id}");
-            card1.Controls.Add(new Label
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(20) };
+            var title = new Label
+            {
+                Text = $"Scholarship Application — {item.Title}",
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 17f, FontStyle.Bold),
+                Location = new Point(20, 20),
+                AutoSize = false
+            };
+            var card1 = CreateCard(20, 80, 600, 220, "Applicant & Academic Profile (from dbo.Applicant)", $"Applicant ID #{profile.Id}");
+            var card1Body = new Label
             {
                 Text = $@"Full Name: {profile.Name}    |    Age: {profile.Age}
 Program: {profile.Program}    |    GPA: {profile.Gpa:F2}
 School: {profile.School}
 Contact: {profile.Contact}",
                 ForeColor = ThemeManager.TextPrimary,
-                Font = new Font("Segoe UI", 9f),
-                Location = new Point(16, 62),
-                Size = new Size(578, 95)
-            });
-            scroll.Controls.Add(card1);
+                Font = new Font("Segoe UI", 10.5f),
+                Location = new Point(20, 84),
+                AutoSize = false
+            };
+            card1.Controls.Add(card1Body);
 
-            var card2 = CreateCard(16, 250, 610, 150, "Scholarship Requirements", $"Eligibility: {item.WhoCanApply}");
-            card2.Controls.Add(new Label
+            var card2 = CreateCard(20, 320, 600, 230, "Scholarship Requirements", $"Eligibility: {item.WhoCanApply}");
+            var requirements = new Label
             {
-                Text = $@"Required Documents: {item.Requirements}
-Deadline: {item.Deadline}
-Sponsor: {item.Provider}",
+                Text = $"Required Documents: {item.Requirements}",
                 ForeColor = ThemeManager.TextPrimary,
-                Font = new Font("Segoe UI", 9f),
-                Location = new Point(16, 62),
-                Size = new Size(578, 74)
-            });
-            scroll.Controls.Add(card2);
+                Font = new Font("Segoe UI", 10.5f),
+                Location = new Point(20, 84),
+                AutoSize = false
+            };
+            var deadline = new Label
+            {
+                Text = $"Deadline: {item.Deadline}",
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 10.5f),
+                AutoSize = true
+            };
+            var sponsor = new Label
+            {
+                Text = $"Sponsor: {item.Provider}",
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 10.5f),
+                AutoSize = true
+            };
+            card2.Controls.AddRange(new Control[] { requirements, deadline, sponsor });
+            foreach (Panel card in new[] { card1, card2 })
+            {
+                GetCardLabel(card, "CardTitle").Font = new Font("Segoe UI", 12f, FontStyle.Bold);
+                GetCardLabel(card, "CardSubtitle").Font = new Font("Segoe UI", 10f);
+            }
 
             var chkDeclaration = new CheckBox
             {
                 Text = "I confirm that my profile and requirements are accurate for submission to ScholarshipTrackerDB.",
-                Location = new Point(16, 418),
-                Size = new Size(610, 32),
-                Font = new Font("Segoe UI", 9f),
+                Font = new Font("Segoe UI", 10.5f),
                 ForeColor = ThemeManager.TextPrimary,
-                Checked = true
+                Checked = true,
+                AutoSize = false
             };
-            scroll.Controls.Add(chkDeclaration);
-
             var btnSubmit = new Button
             {
                 Text = "Submit Application to SQL Database",
-                Location = new Point(16, 462),
-                Size = new Size(610, 42),
                 BackColor = ThemeManager.BrandPrimary,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 11f, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
             btnSubmit.FlatAppearance.BorderSize = 0;
@@ -400,21 +399,85 @@ Sponsor: {item.Provider}",
                     MessageBox.Show("Please check the declaration box before submitting.", "Application");
                     return;
                 }
-                var res = _repo.SubmitApplication(profile.Id, item.ScholarshipId, profile.Name, item.Title);
+                var res = _repo.SubmitApplication(AuthenticatedAccountId, item.ScholarshipId, profile.Name, item.Title);
                 MessageBox.Show(res.Message, "Application Submitted");
                 form.Close();
                 NavigateTo("Applications");
             };
-            scroll.Controls.Add(btnSubmit);
 
+            scroll.Controls.AddRange(new Control[] { title, card1, card2, chkDeclaration, btnSubmit });
+
+            Label GetCardLabel(Panel card, string tag)
+            {
+                return card.Controls.OfType<Label>().First(label => Equals(label.Tag, tag));
+            }
+
+            int MeasureHeight(string text, Font font, int width)
+            {
+                return TextRenderer.MeasureText(text, font, new Size(Math.Max(1, width), int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height + 4;
+            }
+
+            void LayoutApplicationForm()
+            {
+                int contentWidth = Math.Max(300, scroll.ClientSize.Width - scroll.Padding.Horizontal - 40);
+                title.Width = contentWidth;
+                title.Height = MeasureHeight(title.Text, title.Font, contentWidth);
+                int y = title.Bottom + 20;
+
+                foreach (Panel card in new[] { card1, card2 })
+                {
+                    card.Left = 20;
+                    card.Width = contentWidth;
+                    Label heading = GetCardLabel(card, "CardTitle");
+                    Label subtitle = GetCardLabel(card, "CardSubtitle");
+                    heading.Left = 20;
+                    heading.Width = contentWidth - 40;
+                    heading.Height = MeasureHeight(heading.Text, heading.Font, heading.Width);
+                    subtitle.Left = 20;
+                    subtitle.Top = heading.Bottom + 5;
+                    subtitle.Width = contentWidth - 40;
+                    subtitle.Height = MeasureHeight(subtitle.Text, subtitle.Font, subtitle.Width);
+                }
+
+                card1.Top = y;
+                card1Body.Left = 20;
+                card1Body.Top = GetCardLabel(card1, "CardSubtitle").Bottom + 16;
+                card1Body.Width = card1.ClientSize.Width - 40;
+                card1Body.Height = MeasureHeight(card1Body.Text, card1Body.Font, card1Body.Width);
+                card1.Height = card1Body.Bottom + 20;
+
+                card2.Top = card1.Bottom + 18;
+                requirements.Left = 20;
+                requirements.Top = GetCardLabel(card2, "CardSubtitle").Bottom + 16;
+                requirements.Width = card2.ClientSize.Width - 40;
+                requirements.Height = MeasureHeight(requirements.Text, requirements.Font, requirements.Width);
+                deadline.Left = 20;
+                deadline.Top = requirements.Bottom + 10;
+                sponsor.Left = 20;
+                sponsor.Top = deadline.Bottom + 8;
+                card2.Height = sponsor.Bottom + 20;
+
+                chkDeclaration.Left = 20;
+                chkDeclaration.Top = card2.Bottom + 18;
+                chkDeclaration.Width = contentWidth;
+                chkDeclaration.Height = MeasureHeight(chkDeclaration.Text, chkDeclaration.Font, contentWidth - 28) + 10;
+                btnSubmit.Left = 20;
+                btnSubmit.Top = chkDeclaration.Bottom + 14;
+                btnSubmit.Size = new Size(contentWidth, 48);
+                scroll.AutoScrollMinSize = new Size(0, btnSubmit.Bottom + 24);
+            }
+
+            scroll.Resize += (s, e) => LayoutApplicationForm();
             form.Controls.Add(scroll);
+            LayoutApplicationForm();
             form.ShowDialog(this);
         }
 
         private Control BuildApplicationsView()
         {
             var p = new Panel { AutoScroll = true };
-            var apps = _repo.GetApplications();
+            var apps = _repo.GetApplicationsForApplicant(AuthenticatedAccountId);
 
             string[][] summary =
             {
@@ -494,6 +557,17 @@ Sponsor: {item.Provider}",
 
         private void ShowApplicationDetail(ApplicationItem app)
         {
+            try
+            {
+                app = _repo.GetApplicationForApplicant(AuthenticatedAccountId, app.ApplicationId)
+                    ?? throw new InvalidOperationException("This application was not found or does not belong to your account.");
+            }
+            catch (InvalidOperationException ex)
+            {
+                MessageBox.Show(ex.Message, "Application unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             var detail = new Form
             {
                 Text = $"Application Details — {app.Scholarship}",
@@ -633,7 +707,7 @@ Sponsor: {item.Provider}",
         {
             var p = new Panel { AutoScroll = true };
             var profile = GetCurrentApplicantProfile();
-            var apps = _repo.GetApplications();
+            var apps = _repo.GetApplicationsForApplicant(AuthenticatedAccountId);
             var docs = _repo.GetDocuments();
 
             var head = CreateCard(16, 16, 1120, 108);
@@ -701,7 +775,7 @@ GPA: {profile.Gpa:F2}",
             return p;
         }
 
-        private void OpenEditProfileModal((int Id, string Name, int Age, string Contact, string Program, decimal Gpa, string School, string FamilyBg) profile)
+        private void OpenEditProfileModal(ApplicantProfileItem profile)
         {
             using var dlg = new Form
             {

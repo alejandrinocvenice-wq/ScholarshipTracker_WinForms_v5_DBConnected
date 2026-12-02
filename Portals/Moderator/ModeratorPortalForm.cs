@@ -224,10 +224,10 @@ Read only. Only admins can modify scholarships.";
                 {
                     selectedApplicantId = Convert.ToInt32(drv["applicant_id"]);
                     selectedName = drv["applicant_name"]?.ToString() ?? "";
-                    selectedAge = Convert.ToInt32(drv["applicant_age"]);
+                    selectedAge = drv["applicant_age"] is DBNull ? 0 : Convert.ToInt32(drv["applicant_age"]);
                     selectedContact = drv["applicant_contact_info"]?.ToString() ?? "";
                     selectedProgram = drv["applicant_program"]?.ToString() ?? "";
-                    selectedGpa = Convert.ToDecimal(drv["applicant_gpa"]);
+                    selectedGpa = drv["applicant_gpa"] is DBNull ? 0m : Convert.ToDecimal(drv["applicant_gpa"]);
                     selectedSchool = drv["current_school"]?.ToString() ?? "";
                     selectedFamily = drv["family_background"]?.ToString() ?? "";
 

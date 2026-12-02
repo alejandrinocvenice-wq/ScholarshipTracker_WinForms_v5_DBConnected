@@ -12,15 +12,15 @@ GO
 USE ScholarshipTrackerDB;
 GO
 
--- Drop tables in reverse FK dependency order if re-running script
-IF OBJECT_ID(N'dbo.Notifications', N'U') IS NOT NULL DROP TABLE dbo.Notifications;
-IF OBJECT_ID(N'dbo.Document', N'U') IS NOT NULL DROP TABLE dbo.Document;
-IF OBJECT_ID(N'dbo.Application', N'U') IS NOT NULL DROP TABLE dbo.Application;
-IF OBJECT_ID(N'dbo.Validator', N'U') IS NOT NULL DROP TABLE dbo.Validator;
-IF OBJECT_ID(N'dbo.Moderator', N'U') IS NOT NULL DROP TABLE dbo.Moderator;
-IF OBJECT_ID(N'dbo.Admin', N'U') IS NOT NULL DROP TABLE dbo.Admin;
-IF OBJECT_ID(N'dbo.Applicant', N'U') IS NOT NULL DROP TABLE dbo.Applicant;
-IF OBJECT_ID(N'dbo.Scholarship', N'U') IS NOT NULL DROP TABLE dbo.Scholarship;
+IF EXISTS (
+    SELECT 1
+    FROM sys.tables
+    WHERE schema_id = SCHEMA_ID(N'dbo')
+      AND name IN (N'AuthAccount', N'Notifications', N'Document', N'Application', N'Validator', N'Moderator', N'Admin', N'Applicant', N'Scholarship')
+)
+BEGIN
+    THROW 51001, 'ScholarshipTrackerDB already contains application tables. This setup script will not overwrite existing data; use the application migration for authentication.', 1;
+END;
 GO
 
 CREATE TABLE Scholarship (
@@ -39,6 +39,7 @@ CREATE TABLE Applicant (
     applicant_name          varchar(100),
     applicant_age           int,
     applicant_contact_info  varchar(150),
+    applicant_email         varchar(254),
     applicant_program       varchar(200),
     applicant_gpa           decimal(3, 2),
     current_school          varchar(250),
@@ -73,6 +74,23 @@ CREATE TABLE Validator (
     validator_email  varchar(150) NOT NULL UNIQUE,
     is_active        bit NOT NULL DEFAULT 1
 );
+
+CREATE TABLE AuthAccount (
+    account_id               bigint IDENTITY(1, 1) PRIMARY KEY,
+    email                    varchar(254) NOT NULL UNIQUE,
+    display_name             nvarchar(100) NOT NULL,
+    role                     varchar(20) NOT NULL CHECK (role IN ('Applicant', 'Validator', 'Moderator', 'Admin')),
+    password_salt            varbinary(16) NOT NULL,
+    password_hash            varbinary(32) NOT NULL,
+    password_iterations      int NOT NULL,
+    applicant_id             int NULL REFERENCES Applicant(applicant_id),
+    staff_id                 int NULL,
+    is_active                bit NOT NULL DEFAULT 1,
+    reset_token_hash         varbinary(32) NULL,
+    reset_token_expires_at   datetime2(0) NULL
+);
+CREATE UNIQUE INDEX UX_AuthAccount_ApplicantId ON AuthAccount(applicant_id) WHERE applicant_id IS NOT NULL;
+CREATE UNIQUE INDEX UX_AuthAccount_StaffId ON AuthAccount(role, staff_id) WHERE staff_id IS NOT NULL;
 
 CREATE TABLE Document (
     document_id               int NOT NULL IDENTITY(1, 1) PRIMARY KEY,
