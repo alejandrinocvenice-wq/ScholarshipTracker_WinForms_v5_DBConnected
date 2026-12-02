@@ -24,11 +24,14 @@ namespace ScholarshipTracker.WinForms.Shared
 
     public record DocumentItem(
         int DocumentId, int ApplicantId, string FileName, string DocType, string Applicant,
-        string Uploaded, string Status, string SizeLabel, string MetaNote);
+        string Uploaded, string Status, string SizeLabel, string MetaNote,
+        string ContentType = "", bool HasStoredFile = false, int? ApplicationId = null, string Application = "");
+
+    public record DocumentFile(byte[] Content, string FileName, string ContentType);
 
     public record NotificationItem(
         int NotificationId, int ApplicantId, string Title, string Message, string Category,
-        string TimeLabel, bool IsUnread);
+        string TimeLabel, bool IsUnread, long TargetAccountId = 0, PortalRole TargetRole = PortalRole.Applicant);
 
     public record StaffAccountItem(
         int Id, string Initials, string Name, string Email, string Contact,
@@ -37,6 +40,8 @@ namespace ScholarshipTracker.WinForms.Shared
     public class DatabaseRepository
     {
         private readonly string _connectionString;
+        private bool _notificationSchemaReady;
+        private bool _documentSchemaReady;
 
         // Seeded in-memory fallback tables matching DATABASE (1).pdf
         private static readonly List<ScholarshipItem> _fallbackScholarships = new()
@@ -161,35 +166,6 @@ namespace ScholarshipTracker.WinForms.Shared
             new(2, "RB", "Rjay Barbero", "rjay@scholarship.edu.ph", "0917 000 0031", "Validator", "Active", 38, "38 documents"),
             new(3, "MT", "Mhaya Tapiador", "mhaya@scholarship.edu.ph", "0917 000 0032", "Validator", "Active", 32, "32 documents"),
             new(4, "CV", "Clark Daren Villabroza", "clark@scholarship.edu.ph", "0917 000 0033", "Validator", "Active", 29, "29 documents")
-        };
-
-        private static readonly Dictionary<PortalRole, List<NotificationItem>> _fallbackNotifications = new()
-        {
-            [PortalRole.Applicant] = new()
-            {
-                new(7, 7, "Family Income Proof — Unread", "Your Family Income Proof submitted on 2026-10-07 is pending validation.", "Documents", "2026-10-07", true),
-                new(8, 7, "Enrollment Certificate — Verified", "Your Enrollment Certificate submitted on 2026-10-08 has been verified.", "Documents", "2026-10-08", false),
-                new(9, 7, "Leadership Certificate — Unread", "Your Leadership Certificate submitted on 2026-10-09 is queued for review.", "Documents", "2026-10-09", true),
-                new(1, 1, "Application Update", "CHED Merit Scholarship Program application received.", "Applications", "2026-10-01", true),
-                new(3, 3, "Scholarship Approved", "SM College Scholarship Program application approved.", "Applications", "2026-10-03", false)
-            },
-            [PortalRole.Validator] = new()
-            {
-                new(101, 4, "Income Certificate awaiting validation", "Vincent Paul Macachor submitted Income Certificate on 2026-10-04.", "Validation queue", "2026-10-04", true),
-                new(102, 7, "Family Income Proof awaiting validation", "Rjay Barbero submitted Family Income Proof on 2026-10-07.", "Validation queue", "2026-10-07", true),
-                new(103, 2, "Certificate of Enrollment verified", "Gabriela Allison Carbonell's Certificate of Enrollment was marked Verified.", "Verification", "2026-10-02", false)
-            },
-            [PortalRole.Moderator] = new()
-            {
-                new(201, 2, "Application Under Review", "Gabriela Allison Carbonell — CHED Tulong Dunong Program.", "Applications", "2026-10-02", true),
-                new(202, 6, "Application Under Review", "Dian Kenneth Santos — DOST-SEI Science and Technology.", "Applications", "2026-10-06", true),
-                new(203, 3, "Application Approved", "Hanie Malicdem — SM College Scholarship Program.", "Applications", "2026-10-03", false)
-            },
-            [PortalRole.Admin] = new()
-            {
-                new(301, 1, "ScholarshipTrackerDB Connected", "Database schema synced with Scholarship, Applicant, Application, Admin, Moderator, Validator, Document, and Notifications tables.", "System status", "Today", true),
-                new(302, 7, "Applicant Records Loaded", "20 Pamantasan ng Lungsod ng Valenzuela BSIT applicant records initialized.", "System activity", "2026-10-15", false)
-            }
         };
 
         private static DataTable? _applicantTableCache;
@@ -332,6 +308,7 @@ namespace ScholarshipTracker.WinForms.Shared
 
         public (bool Ok, string Message) AddScholarship(ScholarshipItem item)
         {
+            bool savedToDatabase = false;
             try
             {
                 using var conn = new SqlConnection(_connectionString);
@@ -348,6 +325,7 @@ namespace ScholarshipTracker.WinForms.Shared
                 cmd.Parameters.AddWithValue("@status", string.IsNullOrWhiteSpace(item.Status) ? "Open" : item.Status);
                 cmd.Parameters.AddWithValue("@sponsor", item.Provider);
                 cmd.ExecuteNonQuery();
+                savedToDatabase = true;
             }
             catch (Exception ex) when (IsDataError(ex))
             {
@@ -359,10 +337,9 @@ namespace ScholarshipTracker.WinForms.Shared
                 _fallbackScholarships.Insert(0, item with { ScholarshipId = nextId });
             }
 
-            AddRoleNotification(PortalRole.Applicant, new NotificationItem(
-                0, 7, "New scholarship open", $"{item.Title} is now available to applicants.", "Scholarships", "Just now", true));
-            AddRoleNotification(PortalRole.Admin, new NotificationItem(
-                0, 1, "Scholarship listing added", $"The scholarship listing {item.Title} was added.", "System activity", "Just now", true));
+            if (savedToDatabase)
+                AddRoleNotification(PortalRole.Moderator, new NotificationItem(
+                    0, 0, "New scholarship added", $"The scholarship {item.Title} was added.", "Scholarship added", "Just now", true));
             return (true, $"{item.Title} was added.");
         }
 
@@ -412,10 +389,6 @@ namespace ScholarshipTracker.WinForms.Shared
                 }
             }
 
-            AddRoleNotification(PortalRole.Applicant, new NotificationItem(
-                0, 7, "Scholarship details updated", $"The information for {updated.Title} has been updated.", "Scholarships", "Just now", true));
-            AddRoleNotification(PortalRole.Admin, new NotificationItem(
-                0, 1, "Scholarship listing updated", $"The scholarship listing {updated.Title} was updated.", "System activity", "Just now", true));
             return (true, $"{updated.Title} was updated.");
         }
 
@@ -455,10 +428,6 @@ namespace ScholarshipTracker.WinForms.Shared
                     _fallbackScholarships.RemoveAll(s => s.Title.Equals(title, StringComparison.OrdinalIgnoreCase));
             }
 
-            AddRoleNotification(PortalRole.Applicant, new NotificationItem(
-                0, 7, "Scholarship listing closed", $"{title} is no longer available.", "Scholarships", "Just now", true));
-            AddRoleNotification(PortalRole.Admin, new NotificationItem(
-                0, 1, "Scholarship listing removed", $"The scholarship listing {title} was removed.", "System activity", "Just now", true));
             return (true, $"{title} was deleted.");
         }
 
@@ -677,10 +646,8 @@ namespace ScholarshipTracker.WinForms.Shared
                     throw new InvalidOperationException("The authenticated applicant account is invalid or inactive.");
                 int applicantId = Convert.ToInt32(result);
 
-                AddRoleNotification(PortalRole.Applicant, new NotificationItem(
-                    0, applicantId, "Application submitted", $"Your application for {scholarshipTitle} was saved to ScholarshipTrackerDB.", "Applications", "Just now", true));
-                AddRoleNotification(PortalRole.Moderator, new NotificationItem(
-                    0, applicantId, "New application submitted", $"{applicantName} applied for {scholarshipTitle}.", "Applications", "Just now", true));
+                AddRoleNotification(PortalRole.Validator, new NotificationItem(
+                    0, applicantId, "Application submitted for review", $"{applicantName} submitted an application for {scholarshipTitle}.", "Application review", "Just now", true));
 
                 return (true, $"Application for {scholarshipTitle} saved to SQL Server (dbo.Application).");
             }
@@ -715,13 +682,6 @@ namespace ScholarshipTracker.WinForms.Shared
                     _fallbackApplications[idx] = app with { Status = newStatus, ReviewerNotes = notes };
                 }
             }
-
-            AddRoleNotification(PortalRole.Applicant, new NotificationItem(
-                0, 7, "Application status updated", $"Application {code} is now {newStatus}. {notes}", "Applications", "Just now", true));
-            AddRoleNotification(PortalRole.Moderator, new NotificationItem(
-                0, 7, "Application status changed", $"{code} updated to {newStatus}.", "Applications", "Just now", true));
-            AddRoleNotification(PortalRole.Admin, new NotificationItem(
-                0, 1, "Application status changed", $"Application {code} is now {newStatus}.", "System activity", "Just now", true));
         }
 
         // ====================================================================
@@ -731,35 +691,7 @@ namespace ScholarshipTracker.WinForms.Shared
         {
             try
             {
-                using var conn = new SqlConnection(_connectionString);
-                conn.Open();
-                const string sql = @"
-                    SELECT d.document_id,
-                           ISNULL(d.applicant_id, 7) AS applicant_id,
-                           ISNULL(ap.applicant_name, 'Rjay Barbero') AS applicant_name,
-                           ISNULL(d.document_message, 'Supporting Document') AS document_message,
-                           d.document_submission_date,
-                           ISNULL(d.document_status, 'Pending') AS document_status
-                    FROM Document d
-                    LEFT JOIN Applicant ap ON d.applicant_id = ap.applicant_id
-                    ORDER BY d.document_id DESC;";
-                using var cmd = new SqlCommand(sql, conn);
-                using var rdr = cmd.ExecuteReader();
-                var list = new List<DocumentItem>();
-                while (rdr.Read())
-                {
-                    int docId = rdr.GetInt32(0);
-                    int appId = rdr.GetInt32(1);
-                    string applicantName = rdr.GetString(2);
-                    string docMsg = rdr.GetString(3);
-                    string uploaded = rdr.IsDBNull(4) ? DateTime.Today.ToString("yyyy-MM-dd") : rdr.GetDateTime(4).ToString("yyyy-MM-dd");
-                    string status = rdr.GetString(5);
-                    string safeFile = $"DOC-{docId:D3}_{docMsg.ToLowerInvariant().Replace(" ", "_")}.pdf";
-
-                    list.Add(new DocumentItem(
-                        docId, appId, safeFile, docMsg, applicantName, uploaded, status, "850 KB", docMsg));
-                }
-                return list;
+                return GetDocumentsFromDatabase(null, null);
             }
             catch
             {
@@ -767,47 +699,272 @@ namespace ScholarshipTracker.WinForms.Shared
             }
         }
 
-        public void AddDocument(DocumentItem doc)
+        public List<DocumentItem> GetDocumentsForValidator(long authenticatedAccountId)
         {
-            string msg = doc.DocType.Length > 50 ? doc.DocType[..50] : doc.DocType;
+            if (authenticatedAccountId <= 0)
+                throw new InvalidOperationException("A signed-in Validator account is required to view submitted documents.");
+
+            try
+            {
+                return GetDocumentsFromDatabase(authenticatedAccountId, null);
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("Applicant documents could not be loaded from the database.", ex);
+            }
+        }
+
+        public List<DocumentItem> GetDocumentsForApplicant(long authenticatedAccountId)
+        {
+            if (authenticatedAccountId <= 0)
+                throw new InvalidOperationException("A signed-in Applicant account is required to view submitted documents.");
+
+            try
+            {
+                return GetDocumentsFromDatabase(null, authenticatedAccountId);
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("Your submitted documents could not be loaded from the database.", ex);
+            }
+        }
+
+        private List<DocumentItem> GetDocumentsFromDatabase(long? validatorAccountId, long? applicantAccountId)
+        {
+            using var conn = new SqlConnection(_connectionString);
+            conn.Open();
+            EnsureDocumentSchema(conn);
+            if (validatorAccountId.HasValue || applicantAccountId.HasValue)
+            {
+                bool isValidator = validatorAccountId.HasValue;
+                long accountId = validatorAccountId ?? applicantAccountId!.Value;
+                string authorizationSql = isValidator
+                    ? @"SELECT CASE WHEN EXISTS (
+                        SELECT 1 FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.Validator AS staff ON staff.validator_id = account.staff_id AND staff.is_active = 1
+                        WHERE account.account_id = @accountId AND account.role = 'Validator' AND account.is_active = 1)
+                        THEN 1 ELSE 0 END;"
+                    : @"SELECT CASE WHEN EXISTS (
+                        SELECT 1 FROM dbo.AuthAccount AS account
+                        WHERE account.account_id = @accountId AND account.role = 'Applicant' AND account.is_active = 1
+                          AND EXISTS (SELECT 1 FROM dbo.Applicant AS applicant WHERE applicant.applicant_id = account.applicant_id))
+                        THEN 1 ELSE 0 END;";
+                using var authorization = new SqlCommand(authorizationSql, conn);
+                authorization.Parameters.Add("@accountId", System.Data.SqlDbType.BigInt).Value = accountId;
+                if (Convert.ToInt32(authorization.ExecuteScalar()) != 1)
+                    throw new InvalidOperationException(isValidator
+                        ? "The signed-in account is not an active Validator account."
+                        : "The signed-in account is not an active Applicant account.");
+            }
+            bool hasApplicantId = HasColumn(conn, "dbo.Document", "applicant_id");
+            bool hasLegacyApplicantName = HasColumn(conn, "dbo.Document", "applicant_name");
+            bool hasMessageColumn = HasColumn(conn, "dbo.Document", "document_message");
+            bool hasSubmissionDateColumn = HasColumn(conn, "dbo.Document", "document_submission_date");
+            bool hasDocumentStatusColumn = HasColumn(conn, "dbo.Document", "document_status");
+            bool hasLegacyFileName = HasColumn(conn, "dbo.Document", "file_name");
+            bool legacyScholarshipSchema = HasColumn(conn, "dbo.Scholarship", "title");
+            string applicantIdExpression = hasApplicantId
+                ? "COALESCE(d.applicant_id, app.applicant_id, ap.applicant_id)"
+                : "COALESCE(app.applicant_id, ap.applicant_id)";
+            string applicantNameExpression = hasLegacyApplicantName
+                ? "COALESCE(ap.applicant_name, d.applicant_name, 'Unknown applicant')"
+                : "COALESCE(ap.applicant_name, 'Unknown applicant')";
+            string documentTypeExpression = hasMessageColumn ? "d.document_message" : "d.doc_type";
+            string submissionDateExpression = hasSubmissionDateColumn ? "d.document_submission_date" : "TRY_CONVERT(date, d.uploaded_date)";
+            string statusExpression = hasDocumentStatusColumn ? "d.document_status" : "d.status";
+            string fileNameExpression = hasLegacyFileName ? "COALESCE(d.actual_file_name, d.file_name)" : "d.actual_file_name";
+            string scholarshipNameExpression = legacyScholarshipSchema ? "s.title" : "s.scholarship_name";
+            string applicantScope = hasLegacyApplicantName
+                ? $"(account.applicant_id = {applicantIdExpression} OR LOWER(account.display_name) = LOWER(d.applicant_name))"
+                : $"account.applicant_id = {applicantIdExpression}";
+            string applicantJoin = hasApplicantId
+                ? hasLegacyApplicantName
+                    ? "(ap.applicant_id = COALESCE(d.applicant_id, app.applicant_id) OR (d.applicant_id IS NULL AND app.applicant_id IS NULL AND LOWER(ap.applicant_name) = LOWER(d.applicant_name)))"
+                    : "ap.applicant_id = COALESCE(d.applicant_id, app.applicant_id)"
+                : hasLegacyApplicantName
+                    ? "((app.applicant_id IS NOT NULL AND ap.applicant_id = app.applicant_id) OR (app.applicant_id IS NULL AND LOWER(ap.applicant_name) = LOWER(d.applicant_name)))"
+                    : "ap.applicant_id = app.applicant_id";
+
+            using var cmd = new SqlCommand($@"
+                SELECT d.document_id, ISNULL({applicantIdExpression}, 0), {applicantNameExpression},
+                       ISNULL({documentTypeExpression}, 'Supporting Document'), {submissionDateExpression},
+                       ISNULL({statusExpression}, 'Pending'), {fileNameExpression}, d.content_type,
+                       CASE WHEN d.file_content IS NULL THEN CAST(0 AS bit) ELSE CAST(1 AS bit) END,
+                       DATALENGTH(d.file_content), d.application_id,
+                       ISNULL({scholarshipNameExpression}, 'Unlinked legacy document')
+                FROM dbo.Document AS d
+                LEFT JOIN dbo.Application AS app ON app.application_id = d.application_id
+                LEFT JOIN dbo.Applicant AS ap ON {applicantJoin}
+                LEFT JOIN dbo.Scholarship AS s ON s.scholarship_id = app.scholarship_id
+                WHERE (@validatorAccountId IS NULL AND @applicantAccountId IS NULL)
+                   OR (@validatorAccountId IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM dbo.AuthAccount AS account
+                    INNER JOIN dbo.Validator AS validator ON validator.validator_id = account.staff_id AND validator.is_active = 1
+                    WHERE account.account_id = @validatorAccountId AND account.role = 'Validator' AND account.is_active = 1))
+                   OR (@applicantAccountId IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM dbo.AuthAccount AS account
+                    WHERE account.account_id = @applicantAccountId AND account.role = 'Applicant' AND account.is_active = 1
+                      AND {applicantScope}))
+                ORDER BY d.document_id DESC;", conn);
+            cmd.Parameters.Add("@validatorAccountId", System.Data.SqlDbType.BigInt).Value = validatorAccountId.HasValue ? validatorAccountId.Value : DBNull.Value;
+            cmd.Parameters.Add("@applicantAccountId", System.Data.SqlDbType.BigInt).Value = applicantAccountId.HasValue ? applicantAccountId.Value : DBNull.Value;
+            using var rdr = cmd.ExecuteReader();
+            var list = new List<DocumentItem>();
+            while (rdr.Read())
+            {
+                int docId = rdr.GetInt32(0);
+                int appId = rdr.GetInt32(1);
+                string applicantName = rdr.GetString(2);
+                string docType = rdr.GetString(3);
+                string uploaded = rdr.IsDBNull(4) ? "Unknown" : rdr.GetDateTime(4).ToString("yyyy-MM-dd");
+                string status = rdr.GetString(5);
+                string fileName = rdr.IsDBNull(6) ? string.Empty : rdr.GetString(6);
+                string contentType = rdr.IsDBNull(7) ? string.Empty : rdr.GetString(7);
+                bool hasFile = rdr.GetBoolean(8);
+                long fileLength = rdr.IsDBNull(9) ? 0 : rdr.GetInt64(9);
+                int? applicationId = rdr.IsDBNull(10) ? null : rdr.GetInt32(10);
+                string application = rdr.GetString(11);
+                if (applicationId.HasValue)
+                    application = $"Application #{applicationId.Value} — {application}";
+                string sizeLabel = fileLength == 0 ? "Unavailable" : $"{Math.Max(1, (fileLength + 1023) / 1024)} KB";
+                list.Add(new DocumentItem(docId, appId, fileName, docType, applicantName, uploaded, status, sizeLabel,
+                    docType, contentType, hasFile, applicationId, application));
+            }
+            return list;
+        }
+
+        public DocumentFile GetDocumentFileForValidator(long authenticatedAccountId, int documentId)
+        {
+            if (authenticatedAccountId <= 0 || documentId <= 0)
+                throw new InvalidOperationException("A signed-in Validator and a valid document are required.");
+
             try
             {
                 using var conn = new SqlConnection(_connectionString);
                 conn.Open();
-                const string sql = @"
-                    INSERT INTO Document (applicant_id, document_message, document_submission_date, document_status)
-                    VALUES (@aid, @msg, CAST(GETDATE() AS date), @st);";
-                using var cmd = new SqlCommand(sql, conn);
-                cmd.Parameters.AddWithValue("@aid", doc.ApplicantId > 0 ? doc.ApplicantId : 7);
-                cmd.Parameters.AddWithValue("@msg", msg);
-                cmd.Parameters.AddWithValue("@st", string.IsNullOrWhiteSpace(doc.Status) ? "Submitted" : doc.Status);
-                cmd.ExecuteNonQuery();
+                EnsureDocumentSchema(conn);
+                using var cmd = new SqlCommand(@"
+                    SELECT d.actual_file_name, d.content_type, d.file_content
+                    FROM dbo.Document AS d
+                    WHERE d.document_id = @documentId AND d.file_content IS NOT NULL
+                      AND EXISTS (
+                        SELECT 1 FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.Validator AS validator ON validator.validator_id = account.staff_id AND validator.is_active = 1
+                        WHERE account.account_id = @accountId AND account.role = 'Validator' AND account.is_active = 1);", conn);
+                cmd.Parameters.Add("@documentId", System.Data.SqlDbType.Int).Value = documentId;
+                cmd.Parameters.Add("@accountId", System.Data.SqlDbType.BigInt).Value = authenticatedAccountId;
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read())
+                    throw new InvalidOperationException("This document is unavailable or your Validator account is not authorized to access it.");
+                string fileName = Path.GetFileName(reader.GetString(0));
+                string contentType = reader.IsDBNull(1) ? "application/octet-stream" : reader.GetString(1);
+                byte[] content = (byte[])reader[2];
+                return new DocumentFile(content, fileName, contentType);
             }
-            catch
+            catch (SqlException ex)
             {
-                int nextId = _fallbackDocuments.Count > 0 ? _fallbackDocuments.Max(d => d.DocumentId) + 1 : 1;
-                _fallbackDocuments.Insert(0, doc with { DocumentId = nextId });
+                throw new InvalidOperationException("The applicant document could not be retrieved from the database.", ex);
             }
+        }
 
-            AddRoleNotification(PortalRole.Applicant, new NotificationItem(
-                0, 7, "Document submitted", $"Your {doc.DocType} was submitted and is waiting for validation.", "Documents", "Just now", true));
-            AddRoleNotification(PortalRole.Validator, new NotificationItem(
-                0, 7, "Document awaiting validation", $"{doc.DocType} submitted by {doc.Applicant} is ready for review.", "Validation queue", "Just now", true));
-            AddRoleNotification(PortalRole.Moderator, new NotificationItem(
-                0, 7, "Applicant document submitted", $"A new {doc.DocType} was submitted by {doc.Applicant}.", "Applications", "Just now", true));
+        public void AddDocument(long authenticatedAccountId, int applicationId, string fileName, string contentType, byte[] content, string docType)
+        {
+            if (authenticatedAccountId <= 0 || applicationId <= 0 || content.Length == 0)
+                throw new InvalidOperationException("A signed-in applicant and a non-empty document file are required.");
+            if (content.Length > 25 * 1024 * 1024)
+                throw new InvalidOperationException("Documents must be 25 MB or smaller.");
+
+            string safeFileName = Path.GetFileName(fileName);
+            string msg = docType.Length > 50 ? docType[..50] : docType;
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureDocumentSchema(conn);
+                var columns = new List<string>();
+                var values = new List<string>();
+                void AddColumn(string column, string value)
+                {
+                    if (HasColumn(conn, "dbo.Document", column))
+                    {
+                        columns.Add(column);
+                        values.Add(value);
+                    }
+                }
+
+                AddColumn("applicant_id", "account.applicant_id");
+                AddColumn("application_id", "application.application_id");
+                AddColumn("document_message", "@type");
+                AddColumn("doc_type", "@type");
+                AddColumn("document_submission_date", "CAST(GETDATE() AS date)");
+                AddColumn("uploaded_date", "CONVERT(varchar(10), GETDATE(), 23)");
+                AddColumn("document_status", "'Submitted'");
+                AddColumn("status", "'Submitted'");
+                AddColumn("actual_file_name", "@fileName");
+                AddColumn("file_name", "@fileName");
+                AddColumn("content_type", "@contentType");
+                AddColumn("file_content", "@content");
+                AddColumn("applicant_name", "account.display_name");
+                AddColumn("remarks", "@type");
+
+                using var cmd = new SqlCommand($@"
+                    INSERT INTO dbo.Document ({string.Join(", ", columns)})
+                    SELECT {string.Join(", ", values)}
+                    FROM dbo.AuthAccount AS account
+                    INNER JOIN dbo.Application AS application ON application.application_id = @applicationId AND application.applicant_id = account.applicant_id
+                    WHERE account.account_id = @accountId AND account.role = 'Applicant' AND account.is_active = 1
+                      AND EXISTS (SELECT 1 FROM dbo.Applicant applicant WHERE applicant.applicant_id = account.applicant_id);", conn);
+                cmd.Parameters.Add("@type", System.Data.SqlDbType.VarChar, 50).Value = msg;
+                cmd.Parameters.Add("@fileName", System.Data.SqlDbType.NVarChar, 255).Value = safeFileName;
+                cmd.Parameters.Add("@contentType", System.Data.SqlDbType.VarChar, 100).Value = contentType;
+                cmd.Parameters.Add("@content", System.Data.SqlDbType.VarBinary, -1).Value = content;
+                cmd.Parameters.Add("@accountId", System.Data.SqlDbType.BigInt).Value = authenticatedAccountId;
+                cmd.Parameters.Add("@applicationId", System.Data.SqlDbType.Int).Value = applicationId;
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("The application could not be verified for the signed-in Applicant account.");
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The document could not be saved to database storage.", ex);
+            }
+        }
+
+        private void EnsureDocumentSchema(SqlConnection conn)
+        {
+            if (_documentSchemaReady)
+                return;
+
+            using var cmd = new SqlCommand(@"
+                IF COL_LENGTH(N'dbo.Document', N'application_id') IS NULL
+                    ALTER TABLE dbo.Document ADD application_id int NULL REFERENCES dbo.Application(application_id);
+                IF COL_LENGTH(N'dbo.Document', N'actual_file_name') IS NULL
+                    ALTER TABLE dbo.Document ADD actual_file_name nvarchar(255) NULL;
+                IF COL_LENGTH(N'dbo.Document', N'content_type') IS NULL
+                    ALTER TABLE dbo.Document ADD content_type varchar(100) NULL;
+                IF COL_LENGTH(N'dbo.Document', N'file_content') IS NULL
+                    ALTER TABLE dbo.Document ADD file_content varbinary(max) NULL;", conn);
+            cmd.ExecuteNonQuery();
+            _documentSchemaReady = true;
         }
 
         public void UpdateDocumentStatus(int documentId, string fileName, string newStatus, string note)
         {
+            int applicantId = 0;
+            bool updatedInDatabase = false;
             try
             {
                 using var conn = new SqlConnection(_connectionString);
                 conn.Open();
-                const string sql = "UPDATE Document SET document_status = @st WHERE document_id = @id;";
+                const string sql = "UPDATE Document SET document_status = @st OUTPUT INSERTED.applicant_id WHERE document_id = @id AND ISNULL(document_status, '') <> @st;";
                 using var cmd = new SqlCommand(sql, conn);
                 cmd.Parameters.AddWithValue("@st", newStatus);
                 cmd.Parameters.AddWithValue("@id", documentId);
-                cmd.ExecuteNonQuery();
+                object? result = cmd.ExecuteScalar();
+                if (result is not null && result != DBNull.Value)
+                {
+                    applicantId = Convert.ToInt32(result);
+                    updatedInDatabase = true;
+                }
             }
             catch
             {
@@ -815,16 +972,15 @@ namespace ScholarshipTracker.WinForms.Shared
                 if (idx >= 0)
                 {
                     var d = _fallbackDocuments[idx];
+                    applicantId = d.ApplicantId;
                     _fallbackDocuments[idx] = d with { Status = newStatus, MetaNote = string.IsNullOrWhiteSpace(note) ? d.MetaNote : note };
                 }
             }
 
-            AddRoleNotification(PortalRole.Applicant, new NotificationItem(
-                0, 7, "Document status updated", $"Document {fileName} is now {newStatus}. {note}", "Documents", "Just now", true));
-            AddRoleNotification(PortalRole.Validator, new NotificationItem(
-                0, 7, "Document review recorded", $"{fileName} was marked {newStatus}.", "Validation queue", "Just now", true));
-            AddRoleNotification(PortalRole.Moderator, new NotificationItem(
-                0, 7, "Validation outcome received", $"{fileName} was marked {newStatus}.", "Validation outcome", "Just now", true));
+            if (updatedInDatabase && applicantId > 0 && (newStatus.Equals("Verified", StringComparison.OrdinalIgnoreCase) ||
+                                    newStatus.Equals("Needs correction", StringComparison.OrdinalIgnoreCase)))
+                AddRoleNotification(PortalRole.Moderator, new NotificationItem(
+                    0, 0, "Application validation completed", $"Document {fileName} was validated: {newStatus}.", "Validation complete", "Just now", true));
         }
 
         public void UpdateDocumentStatus(string fileName, string newStatus, string note)
@@ -923,8 +1079,6 @@ namespace ScholarshipTracker.WinForms.Shared
                 else fallback.Insert(0, item);
             }
 
-            AddRoleNotification(PortalRole.Admin, new NotificationItem(
-                0, 1, "Staff account saved", $"{item.Role} account for {item.Name} saved.", "Access management", "Just now", true));
             return (true, $"{item.Role} account for {item.Name} saved.");
         }
 
@@ -947,111 +1101,220 @@ namespace ScholarshipTracker.WinForms.Shared
                 fallback.RemoveAll(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             }
 
-            AddRoleNotification(PortalRole.Admin, new NotificationItem(
-                0, 1, "Staff account removed", $"The staff account for {name} was removed.", "Access management", "Just now", true));
+
         }
 
         // ====================================================================
-        // NOTIFICATIONS (SQL dbo.Notifications JOIN Applicant)
+        // NOTIFICATIONS (account-scoped dbo.Notifications records)
         // ====================================================================
-        public List<NotificationItem> GetNotifications() => GetNotifications(PortalRole.Applicant);
-
-        public List<NotificationItem> GetNotifications(PortalRole role)
+        public List<NotificationItem> GetNotifications(PortalRole role, long accountId)
         {
-            if (role == PortalRole.Applicant)
-            {
-                try
-                {
-                    using var conn = new SqlConnection(_connectionString);
-                    conn.Open();
-                    const string sql = @"
-                        SELECT n.notification_id,
-                               ISNULL(n.applicant_id, 7) AS applicant_id,
-                               ISNULL(ap.applicant_name, 'Applicant') AS applicant_name,
-                               n.notif_date,
-                               ISNULL(n.notif_status, 'Unread') AS notif_status
-                        FROM Notifications n
-                        LEFT JOIN Applicant ap ON n.applicant_id = ap.applicant_id
-                        ORDER BY n.notification_id DESC;";
-                    using var cmd = new SqlCommand(sql, conn);
-                    using var rdr = cmd.ExecuteReader();
-                    var list = new List<NotificationItem>();
-                    while (rdr.Read())
-                    {
-                        int id = rdr.GetInt32(0);
-                        int aid = rdr.GetInt32(1);
-                        string appName = rdr.GetString(2);
-                        string dateStr = rdr.IsDBNull(3) ? DateTime.Today.ToString("yyyy-MM-dd") : rdr.GetDateTime(3).ToString("yyyy-MM-dd");
-                        string status = rdr.GetString(4);
-                        bool unread = status.Equals("Unread", StringComparison.OrdinalIgnoreCase);
+            if (accountId <= 0)
+                throw new InvalidOperationException("A valid signed-in account is required to read notifications.");
 
-                        list.Add(new NotificationItem(
-                            id, aid,
-                            $"Notification #{id} — {appName}",
-                            $"Status update recorded for {appName} on {dateStr} ({status}).",
-                            "ScholarshipTrackerDB",
-                            dateStr,
-                            unread));
-                    }
-                    if (list.Count > 0)
-                        return list;
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureNotificationSchema(conn);
+                using var cmd = new SqlCommand(@"
+                    SELECT notification_id, ISNULL(applicant_id, 0),
+                           ISNULL(notif_title, CONCAT('Notification #', notification_id)),
+                           ISNULL(notif_message, ''), ISNULL(notif_category, 'System activity'),
+                           COALESCE(notif_created_at, CAST(notif_date AS datetime2), SYSUTCDATETIME()),
+                           CASE WHEN LOWER(ISNULL(notif_status, 'Unread')) = 'unread' THEN 1 ELSE 0 END,
+                           target_account_id, target_role
+                    FROM dbo.Notifications
+                    WHERE target_account_id = @accountId AND target_role = @role
+                      AND notif_title IS NOT NULL AND notif_message IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM dbo.AuthAccount a
+                          WHERE a.account_id = @accountId AND a.role = @role AND a.is_active = 1
+                            AND ((a.role = 'Applicant' AND EXISTS (SELECT 1 FROM dbo.Applicant ap WHERE ap.applicant_id = a.applicant_id))
+                              OR (a.role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin staff WHERE staff.admin_id = a.staff_id AND staff.is_active = 1))
+                              OR (a.role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator staff WHERE staff.moderator_id = a.staff_id AND staff.is_active = 1))
+                              OR (a.role = 'Validator' AND EXISTS (SELECT 1 FROM dbo.Validator staff WHERE staff.validator_id = a.staff_id AND staff.is_active = 1))))
+                       AND ((@role = 'Validator' AND notif_category = 'Application review')
+                         OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete'))
+                         OR (@role = 'Admin' AND notif_category = 'Applicant registration'))
+                     ORDER BY COALESCE(notif_created_at, CAST(notif_date AS datetime2)) DESC, notification_id DESC;", conn);
+                cmd.Parameters.AddWithValue("@accountId", accountId);
+                cmd.Parameters.AddWithValue("@role", role.ToString());
+                using var rdr = cmd.ExecuteReader();
+                var list = new List<NotificationItem>();
+                while (rdr.Read())
+                {
+                    DateTime received = rdr.GetDateTime(5);
+                    list.Add(new NotificationItem(
+                        rdr.GetInt32(0), rdr.GetInt32(1), rdr.GetString(2), rdr.GetString(3), rdr.GetString(4),
+                        received.ToLocalTime().ToString("yyyy-MM-dd HH:mm"), rdr.GetInt32(6) == 1,
+                        rdr.GetInt64(7), Enum.Parse<PortalRole>(rdr.GetString(8), ignoreCase: true)));
                 }
-                catch { }
+                return list;
             }
-
-            return _fallbackNotifications[role].ToList();
-        }
-
-        // System notifications created by the admin carry a title/message/category which the dbo.Notifications
-        // table has no columns for, so they live in the session lists only. (They used to also INSERT/UPDATE/DELETE
-        // unrelated applicant rows in SQL, keyed by ids that only exist in the in-memory seed lists.)
-        public void AddOrUpdateSystemNotification(NotificationItem item, NotificationItem? originalItem = null)
-        {
-            foreach (List<NotificationItem> notifications in _fallbackNotifications.Values)
+            catch (SqlException ex)
             {
-                if (originalItem is not null)
-                {
-                    int idx = notifications.IndexOf(originalItem);
-                    if (idx >= 0)
-                    {
-                        notifications[idx] = item;
-                        continue;
-                    }
-                }
-                notifications.Insert(0, item);
+                throw new InvalidOperationException("Notifications could not be loaded from the database.", ex);
             }
         }
 
-        public void DeleteSystemNotification(NotificationItem item)
+        public void MarkNotificationRead(int notificationId, PortalRole role, long accountId)
         {
-            foreach (List<NotificationItem> notifications in _fallbackNotifications.Values)
-                notifications.Remove(item);
-        }
-
-        public void MarkAllNotificationsRead() => MarkAllNotificationsRead(PortalRole.Applicant);
-
-        public void MarkAllNotificationsRead(PortalRole role)
-        {
-            if (role == PortalRole.Applicant)
+            if (notificationId <= 0 || accountId <= 0)
+                throw new InvalidOperationException("A valid notification and signed-in account are required.");
+            try
             {
-                try
-                {
-                    using var conn = new SqlConnection(_connectionString);
-                    conn.Open();
-                    using var cmd = new SqlCommand("UPDATE Notifications SET notif_status = 'Read' WHERE notif_status = 'Unread';", conn);
-                    cmd.ExecuteNonQuery();
-                }
-                catch { }
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureNotificationSchema(conn);
+                using var cmd = new SqlCommand(@"UPDATE dbo.Notifications SET notif_status = 'Read'
+                    WHERE notification_id = @id AND target_role = @role AND target_account_id = @accountId
+                      AND notif_title IS NOT NULL AND notif_message IS NOT NULL
+                      AND ((@role = 'Validator' AND notif_category = 'Application review')
+                        OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete'))
+                        OR (@role = 'Admin' AND notif_category = 'Applicant registration'))
+                      AND EXISTS (SELECT 1 FROM dbo.AuthAccount a
+                          WHERE a.account_id = @accountId AND a.role = @role AND a.is_active = 1
+                            AND ((a.role = 'Applicant' AND EXISTS (SELECT 1 FROM dbo.Applicant ap WHERE ap.applicant_id = a.applicant_id))
+                              OR (a.role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin staff WHERE staff.admin_id = a.staff_id AND staff.is_active = 1))
+                              OR (a.role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator staff WHERE staff.moderator_id = a.staff_id AND staff.is_active = 1))
+                              OR (a.role = 'Validator' AND EXISTS (SELECT 1 FROM dbo.Validator staff WHERE staff.validator_id = a.staff_id AND staff.is_active = 1))));", conn);
+                cmd.Parameters.AddWithValue("@id", notificationId);
+                cmd.Parameters.AddWithValue("@role", role.ToString());
+                cmd.Parameters.AddWithValue("@accountId", accountId);
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("This notification is no longer available to your account.");
             }
-
-            List<NotificationItem> notifications = _fallbackNotifications[role];
-            for (int i = 0; i < notifications.Count; i++)
-                notifications[i] = notifications[i] with { IsUnread = false };
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The notification read status could not be saved.", ex);
+            }
         }
 
-        private static void AddRoleNotification(PortalRole role, NotificationItem item)
+        public void MarkAllNotificationsRead(PortalRole role, long accountId)
         {
-            _fallbackNotifications[role].Insert(0, item);
+            if (accountId <= 0)
+                throw new InvalidOperationException("A valid signed-in account is required to update notifications.");
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureNotificationSchema(conn);
+                using var cmd = new SqlCommand(@"UPDATE dbo.Notifications SET notif_status = 'Read'
+                    WHERE target_role = @role AND target_account_id = @accountId AND ISNULL(notif_status, 'Unread') <> 'Read'
+                      AND notif_title IS NOT NULL AND notif_message IS NOT NULL
+                      AND ((@role = 'Validator' AND notif_category = 'Application review')
+                        OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete'))
+                        OR (@role = 'Admin' AND notif_category = 'Applicant registration'))
+                      AND EXISTS (SELECT 1 FROM dbo.AuthAccount a
+                          WHERE a.account_id = @accountId AND a.role = @role AND a.is_active = 1
+                            AND ((a.role = 'Applicant' AND EXISTS (SELECT 1 FROM dbo.Applicant ap WHERE ap.applicant_id = a.applicant_id))
+                              OR (a.role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin staff WHERE staff.admin_id = a.staff_id AND staff.is_active = 1))
+                              OR (a.role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator staff WHERE staff.moderator_id = a.staff_id AND staff.is_active = 1))
+                              OR (a.role = 'Validator' AND EXISTS (SELECT 1 FROM dbo.Validator staff WHERE staff.validator_id = a.staff_id AND staff.is_active = 1))));", conn);
+                cmd.Parameters.AddWithValue("@role", role.ToString());
+                cmd.Parameters.AddWithValue("@accountId", accountId);
+                cmd.ExecuteNonQuery();
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("Notification read statuses could not be saved.", ex);
+            }
+        }
+
+        private void AddRoleNotification(PortalRole role, NotificationItem item)
+        {
+            bool permittedEvent = role switch
+            {
+                PortalRole.Validator => item.Category == "Application review",
+                PortalRole.Moderator => item.Category is "Applicant registration" or "Scholarship added" or "Validation complete",
+                PortalRole.Admin => item.Category == "Applicant registration",
+                _ => false
+            };
+            if (!permittedEvent)
+                throw new InvalidOperationException("This event is not configured to notify the selected role.");
+
+            InsertNotification(role, item.Title, item.Message, item.Category);
+        }
+
+        private void InsertNotification(PortalRole role, string title, string message, string category)
+        {
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureNotificationSchema(conn);
+                using var cmd = new SqlCommand(@"
+                    INSERT INTO dbo.Notifications
+                        (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                    SELECT account.applicant_id, account.account_id, @role, @title, @message, @category, CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                    FROM dbo.AuthAccount AS account
+                    WHERE account.role = @role AND account.is_active = 1
+                      AND ((account.role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin staff WHERE staff.admin_id = account.staff_id AND staff.is_active = 1))
+                        OR (account.role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator staff WHERE staff.moderator_id = account.staff_id AND staff.is_active = 1))
+                        OR (account.role = 'Validator' AND EXISTS (SELECT 1 FROM dbo.Validator staff WHERE staff.validator_id = account.staff_id AND staff.is_active = 1)));", conn);
+                cmd.Parameters.AddWithValue("@role", role.ToString());
+                cmd.Parameters.AddWithValue("@title", title);
+                cmd.Parameters.AddWithValue("@message", message);
+                cmd.Parameters.AddWithValue("@category", category);
+                int affected = cmd.ExecuteNonQuery();
+                if (affected == 0)
+                    throw new InvalidOperationException($"No active {role} accounts were found to receive the notification.");
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The system event occurred, but its notification could not be saved.", ex);
+            }
+        }
+
+        public void AddApplicantRegistrationNotifications(SqlConnection conn, SqlTransaction transaction, string applicantName)
+        {
+            EnsureNotificationSchema(conn, transaction);
+            using var cmd = new SqlCommand(@"
+                INSERT INTO dbo.Notifications
+                    (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                SELECT NULL, recipient.account_id, recipient.role, N'New Applicant registered', @message,
+                       N'Applicant registration', CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                FROM dbo.AuthAccount AS recipient
+                WHERE recipient.role IN ('Moderator', 'Admin') AND recipient.is_active = 1
+                  AND ((recipient.role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin staff WHERE staff.admin_id = recipient.staff_id AND staff.is_active = 1))
+                    OR (recipient.role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator staff WHERE staff.moderator_id = recipient.staff_id AND staff.is_active = 1)));", conn, transaction);
+            cmd.Parameters.AddWithValue("@message", $"Applicant {applicantName} registered.");
+            cmd.ExecuteNonQuery();
+        }
+
+        private void EnsureNotificationSchema(SqlConnection conn, SqlTransaction? transaction = null)
+        {
+            if (_notificationSchemaReady)
+                return;
+
+            using var cmd = new SqlCommand(@"
+                IF OBJECT_ID(N'dbo.Notifications', N'U') IS NULL
+                    CREATE TABLE dbo.Notifications (
+                        notification_id int NOT NULL IDENTITY(1,1) PRIMARY KEY,
+                        applicant_id int NULL,
+                        notif_date date NULL,
+                        notif_status varchar(20) NULL);
+                IF COL_LENGTH(N'dbo.Notifications', N'target_role') IS NULL
+                    ALTER TABLE dbo.Notifications ADD target_role varchar(20) NOT NULL CONSTRAINT DF_Notifications_target_role DEFAULT ('Applicant');
+                IF COL_LENGTH(N'dbo.Notifications', N'target_account_id') IS NULL
+                    ALTER TABLE dbo.Notifications ADD target_account_id bigint NULL;
+                IF COL_LENGTH(N'dbo.Notifications', N'notif_title') IS NULL
+                    ALTER TABLE dbo.Notifications ADD notif_title nvarchar(200) NULL;
+                IF COL_LENGTH(N'dbo.Notifications', N'notif_message') IS NULL
+                    ALTER TABLE dbo.Notifications ADD notif_message nvarchar(max) NULL;
+                IF COL_LENGTH(N'dbo.Notifications', N'notif_category') IS NULL
+                    ALTER TABLE dbo.Notifications ADD notif_category nvarchar(100) NULL;
+                IF COL_LENGTH(N'dbo.Notifications', N'notif_created_at') IS NULL
+                    ALTER TABLE dbo.Notifications ADD notif_created_at datetime2 NULL;
+                IF OBJECT_ID(N'dbo.AuthAccount', N'U') IS NOT NULL
+                    UPDATE n SET target_account_id = a.account_id
+                    FROM dbo.Notifications AS n
+                    INNER JOIN dbo.AuthAccount AS a ON a.applicant_id = n.applicant_id AND a.role = 'Applicant'
+                    WHERE n.target_role = 'Applicant' AND n.target_account_id IS NULL AND n.applicant_id IS NOT NULL;
+                     IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.Notifications') AND name = N'IX_Notifications_Recipient')
+                         CREATE INDEX IX_Notifications_Recipient ON dbo.Notifications (target_role, target_account_id, notif_created_at DESC) INCLUDE (notif_status);", conn, transaction);
+                cmd.ExecuteNonQuery();
+            _notificationSchemaReady = true;
         }
 
         // ====================================================================

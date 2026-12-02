@@ -95,17 +95,30 @@ CREATE UNIQUE INDEX UX_AuthAccount_StaffId ON AuthAccount(role, staff_id) WHERE 
 CREATE TABLE Document (
     document_id               int NOT NULL IDENTITY(1, 1) PRIMARY KEY,
     applicant_id              int REFERENCES Applicant(applicant_id),
+    application_id            int NULL REFERENCES Application(application_id),
     document_message          varchar(50),
     document_submission_date  date,
-    document_status           varchar(20)
+    document_status           varchar(20),
+    actual_file_name          nvarchar(255) NULL,
+    content_type              varchar(100) NULL,
+    file_content              varbinary(max) NULL
 );
 
 CREATE TABLE Notifications (
-    notification_id  int NOT NULL IDENTITY(1, 1) PRIMARY KEY,
-    applicant_id     int REFERENCES Applicant(applicant_id),
-    notif_date       date,
-    notif_status     varchar(20)
+    notification_id   int NOT NULL IDENTITY(1, 1) PRIMARY KEY,
+    applicant_id      int REFERENCES Applicant(applicant_id),
+    target_account_id bigint NULL,
+    target_role       varchar(20) NOT NULL,
+    notif_title       nvarchar(200) NOT NULL,
+    notif_message     nvarchar(max) NOT NULL,
+    notif_category    nvarchar(100) NOT NULL,
+    notif_date        date NOT NULL,
+    notif_created_at  datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    notif_status      varchar(20) NOT NULL DEFAULT 'Unread'
 );
+CREATE INDEX IX_Notifications_Recipient
+    ON Notifications (target_role, target_account_id, notif_created_at DESC)
+    INCLUDE (notif_status);
 GO
 
 -- ============================================================================
@@ -223,28 +236,7 @@ VALUES
 (19, 'Academic Transcript', '2026-10-15', 'Submitted'),
 (20, 'Enrollment Certificate', '2026-10-15', 'Pending');
 
-INSERT INTO Notifications (applicant_id, notif_date, notif_status)
-VALUES
-(1, '2026-10-01', 'Unread'),
-(2, '2026-10-02', 'Read'),
-(3, '2026-10-03', 'Read'),
-(4, '2026-10-04', 'Unread'),
-(5, '2026-10-05', 'Read'),
-(6, '2026-10-06', 'Unread'),
-(7, '2026-10-07', 'Unread'),
-(7, '2026-10-08', 'Read'),
-(7, '2026-10-09', 'Unread'),
-(10, '2026-10-10', 'Read'),
-(11, '2026-10-11', 'Unread'),
-(12, '2026-10-11', 'Read'),
-(13, '2026-10-12', 'Unread'),
-(14, '2026-10-12', 'Read'),
-(15, '2026-10-13', 'Unread'),
-(16, '2026-10-13', 'Read'),
-(17, '2026-10-14', 'Unread'),
-(18, '2026-10-14', 'Read'),
-(19, '2026-10-15', 'Unread'),
-(20, '2026-10-15', 'Read');
+
 GO
 
 SELECT * FROM Scholarship;

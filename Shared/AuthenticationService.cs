@@ -198,6 +198,7 @@ public sealed class AuthenticationService
                 insertAccount.Parameters.AddWithValue("@iterations", PasswordIterations);
                 insertAccount.Parameters.AddWithValue("@applicantId", applicantId);
                 long accountId = Convert.ToInt64(insertAccount.ExecuteScalar());
+                new DatabaseRepository(_connectionString).AddApplicantRegistrationNotifications(connection, transaction, cleanName);
                 transaction.Commit();
                 DatabaseRepository.InvalidateApplicantCache();
                 var account = new AuthenticatedAccount(accountId, cleanName, PortalRole.Applicant, applicantId);

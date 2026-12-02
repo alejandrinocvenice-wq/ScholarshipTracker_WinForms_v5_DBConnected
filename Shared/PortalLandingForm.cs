@@ -36,8 +36,9 @@ namespace ScholarshipTracker.WinForms.Shared
             _role = role;
             _createWorkspaceForm = createWorkspaceForm;
             Text = "Scholarship Tracker — Portal";
-            Size = new Size(1320, 820);
-            MinimumSize = new Size(980, 700);
+            Rectangle workingArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+            Size = new Size(Math.Min(1320, workingArea.Width), Math.Min(820, workingArea.Height));
+            MinimumSize = new Size(Math.Min(980, workingArea.Width), Math.Min(700, workingArea.Height));
             StartPosition = FormStartPosition.CenterScreen;
             DoubleBuffered = true;
             RenderScreen();
@@ -207,11 +208,12 @@ namespace ScholarshipTracker.WinForms.Shared
 
         private void BuildSplitAuthView()
         {
-            int heroWidth = Math.Min(540, Math.Max(390, ClientSize.Width * 42 / 100));
+            int heroWidth = Math.Min(540, Math.Max(320, MinimumSize.Width * 42 / 100));
             var leftHero = new Panel
             {
                 Dock = DockStyle.Left,
                 Width = heroWidth,
+                AutoScroll = true,
                 BackColor = ThemeManager.HeroPurpleBg,
                 Padding = new Padding(44, 36, 44, 36)
             };
@@ -221,12 +223,15 @@ namespace ScholarshipTracker.WinForms.Shared
                 using var brush = new SolidBrush(ThemeManager.HeroPurpleCircle);
                 e.Graphics.FillEllipse(brush, Math.Max(40, (leftHero.Width - 320) / 2), 140, 320, 320);
             };
+            float heroTitleSize = heroWidth < 360 ? 20f : 25f;
+            int heroTitleHeight = heroWidth < 360 ? 150 : 112;
+            int heroDescriptionTop = 248 + heroTitleHeight + 14;
             leftHero.Controls.Add(new Label
             {
                 Text = "Scholarship Tracker   |   YOUR NEXT STEP STARTS HERE",
                 ForeColor = Color.FromArgb(233, 213, 255),
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                AutoSize = true,
+                Size = new Size(leftHero.Width - 88, 42),
                 Location = new Point(44, 36)
             });
             var lnkHome = new LinkLabel
@@ -235,7 +240,7 @@ namespace ScholarshipTracker.WinForms.Shared
                 LinkColor = Color.FromArgb(216, 180, 254),
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold),
                 AutoSize = true,
-                Location = new Point(44, 72)
+                Location = new Point(44, 84)
             };
             lnkHome.Click += (s, e) => { _mode = AuthScreenMode.Landing; RenderScreen(); };
             leftHero.Controls.Add(lnkHome);
@@ -244,15 +249,15 @@ namespace ScholarshipTracker.WinForms.Shared
                 Text = "A CLEARER PATH TO YOUR FUTURE",
                 ForeColor = ThemeManager.HeroAccentYellow,
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                AutoSize = true,
+                Size = new Size(leftHero.Width - 88, 42),
                 Location = new Point(44, 220)
             });
             leftHero.Controls.Add(new Label
             {
                 Text = _mode == AuthScreenMode.CreateAccount ? "Make room for brighter\nopportunities." : "Welcome back to your\nnext opportunity.",
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI", 25f, FontStyle.Bold),
-                Size = new Size(leftHero.Width - 88, 112),
+                Font = new Font("Segoe UI", heroTitleSize, FontStyle.Bold),
+                Size = new Size(leftHero.Width - 88, heroTitleHeight),
                 Location = new Point(44, 248)
             });
             leftHero.Controls.Add(new Label
@@ -263,7 +268,7 @@ namespace ScholarshipTracker.WinForms.Shared
                 ForeColor = Color.FromArgb(243, 232, 255),
                 Font = new Font("Segoe UI", 10.5f),
                 Size = new Size(leftHero.Width - 88, 100),
-                Location = new Point(44, 374)
+                Location = new Point(44, heroDescriptionTop)
             });
 
             var rightPanel = new Panel
@@ -274,13 +279,15 @@ namespace ScholarshipTracker.WinForms.Shared
             };
             int cardHeight = _mode switch
             {
-                AuthScreenMode.CreateAccount => 590,
-                AuthScreenMode.VerifyStaff => 410,
-                AuthScreenMode.ResetPassword => 410,
-                AuthScreenMode.NewPassword => 520,
-                _ => 470
+                AuthScreenMode.CreateAccount => 750,
+                AuthScreenMode.VerifyStaff => 530,
+                AuthScreenMode.ResetPassword => 530,
+                AuthScreenMode.NewPassword => 660,
+                _ => 590
             };
-            var card = new Panel { Size = new Size(450, cardHeight), BackColor = Color.White };
+            int cardWidth = Math.Min(480, Math.Max(280, ClientSize.Width - heroWidth - 48));
+            int contentWidth = cardWidth - 72;
+            var card = new Panel { Size = new Size(cardWidth, cardHeight), BackColor = Color.White };
             void PositionCard()
             {
                 card.Location = new Point(
@@ -294,7 +301,7 @@ namespace ScholarshipTracker.WinForms.Shared
                 Text = "SCHOLARSHIPTRACKERDB PORTAL",
                 ForeColor = ThemeManager.BrandPrimary,
                 Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                AutoSize = true,
+                Size = new Size(contentWidth, 24),
                 Location = new Point(36, 20)
             });
             string titleText = _mode switch
@@ -318,16 +325,16 @@ namespace ScholarshipTracker.WinForms.Shared
                 Text = titleText,
                 ForeColor = ThemeManager.TextPrimary,
                 Font = new Font("Segoe UI", 18.5f, FontStyle.Bold),
-                AutoSize = true,
+                Size = new Size(contentWidth, 60),
                 Location = new Point(36, 44)
             });
             card.Controls.Add(new Label
             {
                 Text = subText,
                 ForeColor = ThemeManager.TextSecondary,
-                Font = new Font("Segoe UI", 9f),
-                Size = new Size(378, 42),
-                Location = new Point(36, 82)
+                Font = new Font("Segoe UI", 9.5f),
+                Size = new Size(contentWidth, 56),
+                Location = new Point(36, 112)
             });
 
             TextBox AddField(string label, string placeholder, int top, bool password = false, string value = "")
@@ -336,7 +343,7 @@ namespace ScholarshipTracker.WinForms.Shared
                 {
                     Text = label,
                     ForeColor = ThemeManager.TextPrimary,
-                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
                     AutoSize = true,
                     Location = new Point(36, top)
                 });
@@ -345,10 +352,10 @@ namespace ScholarshipTracker.WinForms.Shared
                     Text = value,
                     PlaceholderText = placeholder,
                     UseSystemPasswordChar = password,
-                    Location = new Point(36, top + 22),
-                    Size = new Size(378, 30),
+                    Location = new Point(36, top + 26),
+                    Size = new Size(contentWidth, 36),
                     MaxLength = password ? 128 : label == "Full Name" ? 100 : label.Contains("Email", StringComparison.Ordinal) ? 254 : 100,
-                    Font = new Font("Segoe UI", 9.5f),
+                    Font = new Font("Segoe UI", 10f),
                     BorderStyle = BorderStyle.FixedSingle
                 };
                 card.Controls.Add(textBox);
@@ -371,36 +378,36 @@ namespace ScholarshipTracker.WinForms.Shared
                 {
                     Text = "Applicant by default · Staff access requires email verification",
                     ForeColor = ThemeManager.TextSecondary,
-                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                    AutoSize = true,
-                    Location = new Point(36, 124)
+                    Font = new Font("Segoe UI", 9f),
+                    Size = new Size(contentWidth, 36),
+                    Location = new Point(36, 176)
                 });
-                _txtFullName = AddField("Full Name", "Enter your full name", 154);
-                _txtEmail = AddField("Email Address", "name@example.com", 229, value: _pendingEmail);
-                _txtPassword = AddField("Password", "8-128 characters, upper/lowercase and a number", 304, password: true);
-                _txtConfirmPassword = AddField("Confirm Password", "Re-enter your password", 379, password: true);
-                statusTop = 432;
-                buttonTop = 482;
+                _txtFullName = AddField("Full Name", "Enter your full name", 220);
+                _txtEmail = AddField("Email Address", "name@example.com", 312, value: _pendingEmail);
+                _txtPassword = AddField("Password", "8-128 characters, upper/lowercase and a number", 404, password: true);
+                _txtConfirmPassword = AddField("Confirm Password", "Re-enter your password", 496, password: true);
+                statusTop = 570;
+                buttonTop = 630;
             }
             else if (_mode == AuthScreenMode.VerifyStaff)
             {
-                _txtVerificationCode = AddField("Verification Code", "Enter the code sent to your email", 145);
-                statusTop = 205;
-                buttonTop = 253;
+                _txtVerificationCode = AddField("Verification Code", "Enter the code sent to your email", 220);
+                statusTop = 310;
+                buttonTop = 370;
             }
             else if (_mode == AuthScreenMode.ResetPassword)
             {
-                _txtEmail = AddField("Email Address", "name@example.com", 145, value: _pendingEmail);
-                statusTop = 205;
-                buttonTop = 253;
+                _txtEmail = AddField("Email Address", "name@example.com", 220, value: _pendingEmail);
+                statusTop = 310;
+                buttonTop = 370;
             }
             else if (_mode == AuthScreenMode.NewPassword)
             {
-                _txtResetCode = AddField("Reset Code", "Paste the code sent to your email", 128);
-                _txtNewPassword = AddField("New Password", "8-128 characters, upper/lowercase and a number", 205, password: true);
-                _txtConfirmNewPassword = AddField("Confirm New Password", "Re-enter your new password", 282, password: true);
-                statusTop = 336;
-                buttonTop = 384;
+                _txtResetCode = AddField("Reset Code", "Paste the code sent to your email", 220);
+                _txtNewPassword = AddField("New Password", "8-128 characters, upper/lowercase and a number", 312, password: true);
+                _txtConfirmNewPassword = AddField("Confirm New Password", "Re-enter your new password", 404, password: true);
+                statusTop = 480;
+                buttonTop = 540;
             }
             else
             {
@@ -408,19 +415,19 @@ namespace ScholarshipTracker.WinForms.Shared
                 {
                     Text = "Your role is assigned to your account.",
                     ForeColor = ThemeManager.TextSecondary,
-                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                    AutoSize = true,
-                    Location = new Point(36, 124)
+                    Font = new Font("Segoe UI", 9f),
+                    Size = new Size(contentWidth, 30),
+                    Location = new Point(36, 176)
                 });
-                _txtEmail = AddField("Email or Full Name", "Enter your email or full name", 154, value: _pendingEmail);
-                _txtPassword = AddField("Password", "Enter your password", 229, password: true);
+                _txtEmail = AddField("Email or Full Name", "Enter your email or full name", 220, value: _pendingEmail);
+                _txtPassword = AddField("Password", "Enter your password", 312, password: true);
                 var forgotLink = new LinkLabel
                 {
                     Text = "Forgot password?",
                     LinkColor = ThemeManager.BrandPrimary,
-                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
                     AutoSize = true,
-                    Location = new Point(300, 284)
+                    Location = new Point(Math.Max(36, contentWidth - 108), 382)
                 };
                 forgotLink.Click += (s, e) =>
                 {
@@ -430,16 +437,16 @@ namespace ScholarshipTracker.WinForms.Shared
                     RenderScreen();
                 };
                 card.Controls.Add(forgotLink);
-                statusTop = 312;
-                buttonTop = 361;
+                statusTop = 405;
+                buttonTop = 465;
             }
 
             var statusLabel = new Label
             {
                 Text = _noticeMessage,
                 ForeColor = _noticeIsError ? ThemeManager.DangerFg : ThemeManager.SuccessFg,
-                Font = new Font("Segoe UI", 8.5f),
-                Size = new Size(378, 42),
+                Font = new Font("Segoe UI", 9f),
+                Size = new Size(contentWidth, 50),
                 Location = new Point(36, statusTop)
             };
             card.Controls.Add(statusLabel);
@@ -454,11 +461,11 @@ namespace ScholarshipTracker.WinForms.Shared
                     _ => "Sign In"
                 },
                 Location = new Point(36, buttonTop),
-                Size = new Size(378, 40),
+                Size = new Size(contentWidth, 44),
                 BackColor = ThemeManager.BrandPrimary,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
             primaryButton.FlatAppearance.BorderSize = 0;
@@ -540,7 +547,7 @@ namespace ScholarshipTracker.WinForms.Shared
                     Text = _mode == AuthScreenMode.CreateAccount ? "Already have an account? Sign in" : "Don't have an account? Create one",
                     LinkColor = ThemeManager.BrandPrimary,
                     Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                    AutoSize = true,
+                    Size = new Size(contentWidth, 34),
                     Location = new Point(36, buttonTop + 51)
                 };
                 switchLink.Click += (s, e) =>
@@ -559,7 +566,7 @@ namespace ScholarshipTracker.WinForms.Shared
                     Text = "← Return to sign in",
                     LinkColor = ThemeManager.BrandPrimary,
                     Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                    AutoSize = true,
+                    Size = new Size(contentWidth, 34),
                     Location = new Point(36, buttonTop + 51)
                 };
                 returnLink.Click += (s, e) =>
@@ -585,9 +592,9 @@ namespace ScholarshipTracker.WinForms.Shared
                 : account.Role switch
                 {
                     PortalRole.Applicant => new ApplicantPortalForm(account, initials),
-                    PortalRole.Moderator => new ModeratorPortalForm(account.DisplayName, initials),
-                    PortalRole.Validator => new ValidatorPortalForm(account.DisplayName, initials),
-                    PortalRole.Admin => new AdminPortalForm(account.DisplayName, initials),
+                    PortalRole.Moderator => new ModeratorPortalForm(account.DisplayName, initials, account.AccountId),
+                    PortalRole.Validator => new ValidatorPortalForm(account.DisplayName, initials, account.AccountId),
+                    PortalRole.Admin => new AdminPortalForm(account.DisplayName, initials, account.AccountId),
                     _ => throw new InvalidOperationException("This account has an unsupported role.")
                 };
             target.FormClosed += (s, e) => Show();

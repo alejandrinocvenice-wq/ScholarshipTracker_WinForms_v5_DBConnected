@@ -13,8 +13,8 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
     {
         private readonly DatabaseRepository _repo = new();
 
-        public AdminPortalForm(string name, string initials)
-            : base("Admin", name, initials) { }
+        public AdminPortalForm(string name, string initials, long authenticatedAccountId)
+            : base("Admin", name, initials, authenticatedAccountId) { }
 
         protected override IEnumerable<(string Section, string Key, string Label)> GetNavigationItems() => new[]
         {
@@ -591,85 +591,11 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
         // ====================================================================
         private Control BuildNotificationsCrud()
         {
-            var items = _repo.GetNotifications(PortalRole.Admin);
-            return CreateRoleNotificationsView(items, (details, context) =>
-            {
-                foreach (Control control in details.Controls)
-                {
-                    if (Equals(control.Tag, "NotificationCategory") || Equals(control.Tag, "NotificationStatus") ||
-                        Equals(control.Tag, "NotificationReceived") || Equals(control.Tag, "NotificationMessage"))
-                    {
-                        control.Visible = false;
-                    }
-                }
-
-                var txtTitle = MakeTextBox(120);
-                var txtCategory = MakeTextBox(60);
-                var txtMessage = MakeTextBox(1000, multiline: true, height: 150);
-                txtMessage.ScrollBars = ScrollBars.Vertical;
-
-                var btnNew = MakeButton("+ New notification", ThemeManager.BrandSoftBg, ThemeManager.BrandPrimary, 200, 34);
-                var btnSave = MakeButton("Save changes", ThemeManager.BrandPrimary, Color.White, 140, 36);
-                var btnDelete = MakeButton("Delete", ThemeManager.DangerBg, ThemeManager.DangerFg, 100, 36);
-                bool isNew = false;
-
-                void LoadEditor(NotificationItem? item, bool newMode)
-                {
-                    isNew = newMode || item is null;
-                    txtTitle.Text = isNew ? "" : item!.Title;
-                    txtCategory.Text = isNew ? "System activity" : item!.Category;
-                    txtMessage.Text = isNew ? "" : item!.Message;
-                    btnSave.Text = isNew ? "Publish notification" : "Save changes";
-                    btnDelete.Enabled = !isNew;
-                }
-
-                btnNew.Click += (s, e) =>
-                {
-                    LoadEditor(null, true);
-                    txtTitle.Focus();
-                };
-
-                btnSave.Click += (s, e) =>
-                {
-                    string title = txtTitle.Text.Trim();
-                    if (title.Length == 0) { Warn("Please enter a notification title.", txtTitle); return; }
-                    string category = string.IsNullOrWhiteSpace(txtCategory.Text) ? "System activity" : txtCategory.Text.Trim();
-
-                    NotificationItem? selected = context.SelectedItem;
-                    if (isNew || selected is null)
-                        _repo.AddOrUpdateSystemNotification(new NotificationItem(0, 7, title, txtMessage.Text.Trim(), category, "Just now", true));
-                    else
-                        _repo.AddOrUpdateSystemNotification(
-                            new NotificationItem(selected.NotificationId, selected.ApplicantId, title, txtMessage.Text.Trim(), category, "Updated just now", true), selected);
-                    NavigateTo("Notifications");
-                };
-
-                btnDelete.Click += (s, e) =>
-                {
-                    NotificationItem? selected = context.SelectedItem;
-                    if (!isNew && selected is not null &&
-                        MessageBox.Show($"Delete notification '{selected.Title}'?", "Delete notification?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
-                    {
-                        _repo.DeleteSystemNotification(selected);
-                        NavigateTo("Notifications");
-                    }
-                };
-
-                // The first notification is selected before this callback runs, so the editor has to be
-                // filled explicitly; later selections arrive through the event.
-                context.SelectionChanged += item => LoadEditor(item, false);
-
-                BuildEditorLayout(details,
-                    new[]
-                    {
-                        new EditorRow(("Title", txtTitle)),
-                        new EditorRow(("Category", txtCategory)),
-                        new EditorRow(("Message", txtMessage))
-                    },
-                    btnSave, btnDelete, btnNew);
-
-                LoadEditor(context.SelectedItem, false);
-            });
+            return CreateRoleNotificationsView(
+                _repo.GetNotifications(PortalRole.Admin, AuthenticatedAccountId),
+                () => _repo.GetNotifications(PortalRole.Admin, AuthenticatedAccountId),
+                id => _repo.MarkNotificationRead(id, PortalRole.Admin, AuthenticatedAccountId),
+                () => _repo.MarkAllNotificationsRead(PortalRole.Admin, AuthenticatedAccountId));
         }
 
         // ====================================================================

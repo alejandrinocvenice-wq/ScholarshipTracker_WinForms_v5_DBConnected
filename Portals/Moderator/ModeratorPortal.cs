@@ -9,7 +9,7 @@ public static class ModeratorPortalFlow
     {
         return new PortalLandingForm(
             PortalRole.Moderator,
-            account => new ModeratorPortalForm(account.DisplayName, GetInitials(account.DisplayName)));
+            account => new ModeratorPortalForm(account.DisplayName, GetInitials(account.DisplayName), account.AccountId));
     }
 
     private static string GetInitials(string name)

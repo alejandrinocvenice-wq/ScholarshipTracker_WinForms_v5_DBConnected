@@ -135,7 +135,7 @@ namespace ScholarshipTracker.WinForms.Portals.Applicant
             p.Controls.Add(popularCard);
 
             var notifCard = CreateCard(776, 608, 350, 310, "Notifications", "Recent updates from dbo.Notifications");
-            var notifs = _repo.GetNotifications(PortalRole.Applicant);
+            var notifs = _repo.GetNotifications(PortalRole.Applicant, AuthenticatedAccountId);
             for (int i = 0; i < Math.Min(3, notifs.Count); i++)
             {
                 notifCard.Controls.Add(CreateApplicantWrappedLabel(notifs[i].Title, new Font("Segoe UI", 9f, FontStyle.Bold), ThemeManager.TextPrimary, 318, new Point(16, 72 + i * 68)));
@@ -601,19 +601,19 @@ Contact: {profile.Contact}",
         private Control BuildDocumentsView()
         {
             var p = new Panel { AutoScroll = true };
-            var docs = _repo.GetDocuments();
-            var profile = GetCurrentApplicantProfile();
+            var docs = _repo.GetDocumentsForApplicant(AuthenticatedAccountId);
+            var applications = _repo.GetApplicationsForApplicant(AuthenticatedAccountId);
 
-            p.Controls.Add(CreateCard(16, 16, 266, 104, $"{docs.Count} Documents in DB", "dbo.Document table"));
+            p.Controls.Add(CreateCard(16, 16, 266, 104, $"{docs.Count} Documents in DB", "Your submitted documents"));
             p.Controls.Add(CreateCard(298, 16, 266, 104, $"{docs.Count(d => d.Status == "Verified")} Verified", "Approved by Validator"));
             p.Controls.Add(CreateCard(580, 16, 266, 104, $"{docs.Count(d => d.Status == "Pending" || d.Status == "Submitted")} Pending", "Awaiting validation"));
 
-            var uploadPanel = new Panel { Location = new Point(16, 132), Size = new Size(1120, 100), BackColor = ThemeManager.InputBg, BorderStyle = BorderStyle.FixedSingle };
+            var uploadPanel = new Panel { Location = new Point(16, 132), Size = new Size(1120, 112), BackColor = ThemeManager.InputBg, BorderStyle = BorderStyle.FixedSingle };
             uploadPanel.Controls.Add(new Label { Text = "Document Type:", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 9f, FontStyle.Bold), AutoSize = true, Location = new Point(24, 16) });
             var cmbDocType = new ComboBox
             {
                 Location = new Point(24, 42),
-                Size = new Size(280, 32),
+                Size = new Size(230, 32),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Segoe UI", 9.5f)
             };
@@ -628,8 +628,31 @@ Contact: {profile.Contact}",
             });
             cmbDocType.SelectedIndex = 0;
             uploadPanel.Controls.Add(cmbDocType);
-
-            uploadPanel.Controls.Add(new Label { Text = "Select a document file to submit directly into dbo.Document:", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 9.2f), AutoSize = true, Location = new Point(324, 46) });
+            uploadPanel.Controls.Add(new Label { Text = "Application:", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 9f, FontStyle.Bold), AutoSize = true, Location = new Point(274, 16) });
+            var cmbApplication = new ComboBox
+            {
+                Location = new Point(274, 42),
+                Size = new Size(570, 32),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Segoe UI", 9.5f),
+                DisplayMember = "Value",
+                ValueMember = "Key"
+            };
+            foreach (var application in applications)
+                cmbApplication.Items.Add(new KeyValuePair<int, string>(application.ApplicationId, $"{application.Code} — {application.Scholarship} ({application.Status})"));
+            if (cmbApplication.Items.Count > 0)
+                cmbApplication.SelectedIndex = 0;
+            else
+                cmbApplication.Enabled = false;
+            uploadPanel.Controls.Add(cmbApplication);
+            uploadPanel.Controls.Add(new Label
+            {
+                Text = applications.Count == 0 ? "Submit an application before uploading its documents." : "Document files are stored in the database with the selected application.",
+                ForeColor = ThemeManager.TextSecondary,
+                Font = new Font("Segoe UI", 8f),
+                AutoSize = true,
+                Location = new Point(274, 78)
+            });
 
             var btnUpload = new Button
             {
@@ -643,12 +666,13 @@ Contact: {profile.Contact}",
                 Cursor = Cursors.Hand
             };
             btnUpload.FlatAppearance.BorderSize = 0;
+            btnUpload.Enabled = cmbApplication.Items.Count > 0;
             uploadPanel.Controls.Add(btnUpload);
             p.Controls.Add(uploadPanel);
 
             var grid = new DataGridView
             {
-                Location = new Point(16, 240),
+                Location = new Point(16, 252),
                 Size = new Size(1120, 340),
                 BackgroundColor = ThemeManager.CardBg,
                 BorderStyle = BorderStyle.FixedSingle,
@@ -657,6 +681,13 @@ Contact: {profile.Contact}",
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
                 DataSource = docs
             };
+            ConfigureGridColumns(grid,
+                ("FileName", "File name"),
+                ("DocType", "Document type"),
+                ("Application", "Application"),
+                ("Uploaded", "Submitted"),
+                ("Status", "Status"),
+                ("SizeLabel", "Size"));
 
             btnUpload.Click += (s, e) =>
             {
@@ -664,11 +695,40 @@ Contact: {profile.Contact}",
                 if (ofd.ShowDialog() == DialogResult.OK)
                 {
                     var fi = new FileInfo(ofd.FileName);
-                    string sizeKb = $"{Math.Max(1, fi.Length / 1024)} KB";
-                    string docType = cmbDocType.Text;
-                    _repo.AddDocument(new DocumentItem(0, profile.Id, fi.Name, docType, profile.Name, DateTime.Today.ToString("yyyy-MM-dd"), "Submitted", sizeKb, docType));
-                    MessageBox.Show($"'{docType}' ({fi.Name}) saved to dbo.Document!", "Document Uploaded");
-                    NavigateTo("Documents");
+                    if (fi.Length > 25 * 1024 * 1024)
+                    {
+                        MessageBox.Show("Documents must be 25 MB or smaller.", "Document Upload", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+
+                    try
+                    {
+                        string contentType = fi.Extension.ToLowerInvariant() switch
+                        {
+                            ".pdf" => "application/pdf",
+                            ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            ".jpg" or ".jpeg" => "image/jpeg",
+                            ".png" => "image/png",
+                            _ => "application/octet-stream"
+                        };
+                        if (cmbApplication.SelectedItem is not KeyValuePair<int, string> selectedApplication)
+                            throw new InvalidOperationException("Select one of your applications before uploading a document.");
+                        _repo.AddDocument(AuthenticatedAccountId, selectedApplication.Key, fi.Name, contentType, File.ReadAllBytes(fi.FullName), cmbDocType.Text);
+                        MessageBox.Show($"'{cmbDocType.Text}' ({fi.Name}) saved to database storage.", "Document Uploaded");
+                        NavigateTo("Documents");
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        MessageBox.Show(ex.Message, "Document Upload", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    catch (IOException ex)
+                    {
+                        MessageBox.Show($"The selected document could not be read: {ex.Message}", "Document Upload", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        MessageBox.Show($"The selected document could not be accessed: {ex.Message}", "Document Upload", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                 }
             };
 
@@ -678,29 +738,12 @@ Contact: {profile.Contact}",
 
         private Control BuildNotificationsView()
         {
-            var items = _repo.GetNotifications(PortalRole.Applicant);
-            return CreateRoleNotificationsView(items, (details, context) =>
-            {
-                int fieldWidth = Math.Max(1, details.ClientSize.Width - 32);
-                var btnRead = new Button
-                {
-                    Text = "✓ Mark all as read in DB",
-                    Location = new Point(16, 360),
-                    Size = new Size(fieldWidth, 38),
-                    BackColor = ThemeManager.BrandPrimary,
-                    ForeColor = Color.White,
-                    FlatStyle = FlatStyle.Flat,
-                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                    Cursor = Cursors.Hand
-                };
-                btnRead.FlatAppearance.BorderSize = 0;
-                btnRead.Click += (s, e) =>
-                {
-                    _repo.MarkAllNotificationsRead(PortalRole.Applicant);
-                    NavigateTo("Notifications");
-                };
-                details.Controls.Add(btnRead);
-            });
+            var items = _repo.GetNotifications(PortalRole.Applicant, AuthenticatedAccountId);
+            return CreateRoleNotificationsView(
+                items,
+                () => _repo.GetNotifications(PortalRole.Applicant, AuthenticatedAccountId),
+                id => _repo.MarkNotificationRead(id, PortalRole.Applicant, AuthenticatedAccountId),
+                () => _repo.MarkAllNotificationsRead(PortalRole.Applicant, AuthenticatedAccountId));
         }
 
         private Control BuildProfileView()
@@ -708,7 +751,7 @@ Contact: {profile.Contact}",
             var p = new Panel { AutoScroll = true };
             var profile = GetCurrentApplicantProfile();
             var apps = _repo.GetApplicationsForApplicant(AuthenticatedAccountId);
-            var docs = _repo.GetDocuments();
+            var docs = _repo.GetDocumentsForApplicant(AuthenticatedAccountId);
 
             var head = CreateCard(16, 16, 1120, 108);
             head.Controls.Add(new Label { Text = profile.Name, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 14f, FontStyle.Bold), AutoSize = true, Location = new Point(20, 20) });

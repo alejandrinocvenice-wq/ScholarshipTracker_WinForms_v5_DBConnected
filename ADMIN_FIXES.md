@@ -16,10 +16,12 @@
 3. **No validation.** Added: required name/title/email, email format, age 15-100, GPA 1.00-5.00 (invalid GPA/age used to be silently replaced by 1.50/19), duplicate name/email check for staff, max lengths matching the DB columns, date picker for deadlines.
 4. **Scholarships were updated/deleted by title** (not unique). Now by `scholarship_id`. Offline update also no longer resets the id/applications count to 0.
 5. **Scholarship delete** now runs in a transaction (applications + scholarship), and warns how many applications will be removed. Applicant delete is also transactional.
-6. **Admin notifications wrote junk to SQL**: every "New notification" inserted an empty applicant-7 row, and update/delete used in-memory ids (301, 302…) against the real `Notifications` table. They are now session-only (the table has no title/message columns). Editing a notification replaces it in place instead of re-inserting.
-7. **Notification editor was blank** for the first (auto-selected) notification, and its buttons did not follow the card width.
-8. **Staff delete (offline)** removed same-named people from all three roles; now only the role being edited.
-9. **Fake "Contact" / "12 records" values** removed from the staff editor (no such DB columns).
+6. **Notifications are database-backed and account-scoped**: applicant registration notifies Admins and Moderators, new applications notify Validators, new scholarships notify Moderators, and completed Validator decisions notify Moderators. Notification reads are limited to these event types and assigned roles.
+7. **Notification screens** poll for updates and preserve individual and bulk mark-as-read actions; read state is saved per recipient in `dbo.Notifications`.
+8. **Applicant documents** store the uploaded file bytes, original name, media type, and selected application in `dbo.Document`; existing databases receive the new nullable fields through migration.
+9. **Validator document access** is authenticated and read-only: Validators can review applicant/application details, preview supported files, open supported formats, and download stored files. Legacy metadata-only records do not expose fake file links.
+10. **Staff delete (offline)** removed same-named people from all three roles; now only the role being edited.
+11. **Fake "Contact" / "12 records" values** removed from the staff editor (no such DB columns).
 
 ## Not changed (worth knowing)
 - Sign-in does not check passwords, and any `name@domain` is accepted as a demo login when the account is not found. Self-registration can create Admin accounts. Fine for a demo; needs real auth before production.

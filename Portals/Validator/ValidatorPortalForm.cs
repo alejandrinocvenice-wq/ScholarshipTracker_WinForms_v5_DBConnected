@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 using ScholarshipTracker.WinForms.Shared;
@@ -11,8 +14,8 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
     {
         private readonly DatabaseRepository _repo = new();
 
-        public ValidatorPortalForm(string name, string initials)
-            : base("Validator", name, initials) { }
+        public ValidatorPortalForm(string name, string initials, long authenticatedAccountId)
+            : base("Validator", name, initials, authenticatedAccountId) { }
 
         protected override System.Collections.Generic.IEnumerable<(string Section, string Key, string Label)> GetNavigationItems() => new[]
         {
@@ -34,7 +37,7 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
         private Control BuildDashboardView()
         {
             var p = new Panel { AutoScroll = true };
-            var docs = _repo.GetDocuments();
+            var docs = _repo.GetDocumentsForValidator(AuthenticatedAccountId);
             int pending = docs.Count(d => d.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Submitted", StringComparison.OrdinalIgnoreCase));
             int verified = docs.Count(d => d.Status.Equals("Verified", StringComparison.OrdinalIgnoreCase));
             int correction = docs.Count(d => d.Status.Contains("correction", StringComparison.OrdinalIgnoreCase));
@@ -113,9 +116,9 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
         private Control BuildDocumentValidationView()
         {
             var p = new Panel { AutoScroll = true };
-            var docs = _repo.GetDocuments();
+            var docs = _repo.GetDocumentsForValidator(AuthenticatedAccountId);
 
-            var qCard = CreateCard(0, 0, 420, 700, "Review queue (dbo.Document)", $"{docs.Count} total documents");
+            var qCard = CreateCard(0, 0, 420, 700, "Review queue (dbo.Document)", $"{docs.Count} submitted documents");
             var lst = new ListBox
             {
                 Location = new Point(16, 64),
@@ -129,69 +132,135 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
             lst.MeasureItem += (s, e) =>
             {
                 if (e.Index < 0 || e.Index >= lst.Items.Count) return;
-                var textSize = TextRenderer.MeasureText(
-                    lst.Items[e.Index]?.ToString() ?? string.Empty,
-                    lst.Font,
-                    new Size(lst.ClientSize.Width - 16, int.MaxValue),
-                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+                var textSize = TextRenderer.MeasureText(lst.Items[e.Index]?.ToString() ?? string.Empty, lst.Font,
+                    new Size(lst.ClientSize.Width - 16, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
                 e.ItemHeight = Math.Max(lst.Font.Height + 10, textSize.Height + 10);
             };
             lst.DrawItem += (s, e) =>
             {
                 if (e.Index < 0 || e.Index >= lst.Items.Count) return;
                 e.DrawBackground();
-                TextRenderer.DrawText(
-                    e.Graphics,
-                    lst.Items[e.Index]?.ToString() ?? string.Empty,
-                    lst.Font,
+                TextRenderer.DrawText(e.Graphics, lst.Items[e.Index]?.ToString() ?? string.Empty, lst.Font,
                     new Rectangle(e.Bounds.Left + 8, e.Bounds.Top + 5, e.Bounds.Width - 16, e.Bounds.Height - 10),
                     (e.State & DrawItemState.Selected) == DrawItemState.Selected ? SystemColors.HighlightText : lst.ForeColor,
                     TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
                 if (e.Index < lst.Items.Count - 1)
                 {
                     using var separatorPen = new Pen(ThemeManager.BorderColor);
-                    int separatorY = e.Bounds.Bottom - 1;
-                    e.Graphics.DrawLine(separatorPen, e.Bounds.Left + 8, separatorY, e.Bounds.Right - 8, separatorY);
+                    e.Graphics.DrawLine(separatorPen, e.Bounds.Left + 8, e.Bounds.Bottom - 1, e.Bounds.Right - 8, e.Bounds.Bottom - 1);
                 }
                 e.DrawFocusRectangle();
             };
-
             foreach (var d in docs)
-                lst.Items.Add($"#{d.DocumentId} · {d.DocType} — {d.Applicant} ({d.Status})");
-
+                lst.Items.Add($"{(d.HasStoredFile ? d.FileName : "File unavailable")}\n{d.DocType} · {d.Applicant} · {d.Status}");
             qCard.Controls.Add(lst);
             p.Controls.Add(qCard);
 
             var docCard = CreateCard(436, 0, 440, 700, "Document Preview", "Select a document from the queue");
-            var lblPreview = CreateValidatorWrappedLabel(
-                "Select a document on the left to inspect its metadata.",
-                new Font("Segoe UI", 9.5f),
-                ThemeManager.TextPrimary,
-                400,
-                new Point(20, 74));
-            docCard.Controls.Add(lblPreview);
+            docCard.AutoScroll = true;
+            var actionPanel = new FlowLayoutPanel
+            {
+                Location = new Point(16, 118),
+                Size = new Size(400, 40),
+                AutoSize = false,
+                WrapContents = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = Color.Transparent,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var btnOpen = CreateDocumentActionButton("Open", Point.Empty);
+            var btnPreview = CreateDocumentActionButton("Preview", Point.Empty);
+            var btnDownload = CreateDocumentActionButton("Download", Point.Empty);
+            actionPanel.Controls.AddRange(new Control[] { btnOpen, btnPreview, btnDownload });
+            var lblPreview = new TextBox
+            {
+                Location = new Point(16, 170),
+                Size = new Size(400, 430),
+                Multiline = true,
+                ReadOnly = true,
+                WordWrap = true,
+                ScrollBars = ScrollBars.Vertical,
+                BorderStyle = BorderStyle.None,
+                Font = new Font("Segoe UI", 9.5f),
+                BackColor = ThemeManager.CardBg,
+                ForeColor = ThemeManager.TextPrimary,
+                Text = "Select a document on the left to inspect its metadata."
+            };
+            docCard.Controls.AddRange(new Control[] { actionPanel, lblPreview });
             p.Controls.Add(docCard);
 
-            DocumentItem? selectedDoc = docs.FirstOrDefault();
+            DocumentItem? selectedDoc = null;
             void UpdatePreview(DocumentItem? d)
             {
-                if (d == null) return;
                 selectedDoc = d;
-                docCard.Controls.OfType<Label>().First(l => Equals(l.Tag, "CardTitle")).Text = d.DocType;
-                docCard.Controls.OfType<Label>().First(l => Equals(l.Tag, "CardSubtitle")).Text = $"{d.Applicant} · Uploaded {d.Uploaded} · {d.Status}";
-                lblPreview.Text = $@"PAMANTASAN NG LUNGSOD NG VALENZUELA
-Office of Student Affairs & Scholarships
+                bool hasFile = d?.HasStoredFile == true;
+                btnOpen.Enabled = btnPreview.Enabled = btnDownload.Enabled = hasFile;
+                if (d == null)
+                    return;
 
-DOCUMENT RECORD #{d.DocumentId}
+                docCard.Controls.OfType<Label>().First(l => Equals(l.Tag, "CardTitle")).Text = d.DocType;
+                docCard.Controls.OfType<Label>().First(l => Equals(l.Tag, "CardSubtitle")).Text = $"{d.Applicant} · Submitted {d.Uploaded} · {d.Status}";
+                lblPreview.Text = $@"DOCUMENT RECORD #{d.DocumentId}
 
 Applicant: {d.Applicant} (ID #{d.ApplicantId})
+Application: {d.Application}
 Document Type: {d.DocType}
-File Reference: {d.FileName}
+File Name: {(hasFile ? d.FileName : "No file stored for this record")}
+File Type: {(string.IsNullOrWhiteSpace(d.ContentType) ? "Unknown" : d.ContentType)}
+File Size: {d.SizeLabel}
 Submission Date: {d.Uploaded}
 Current Status: {d.Status}
 
-Notes: {d.MetaNote}";
+{(hasFile ? "Read-only access: open, preview, or download." : "This legacy database record has no stored file content.")}";
             }
+
+            DocumentFile? LoadSelectedFile()
+            {
+                if (selectedDoc == null || !selectedDoc.HasStoredFile)
+                    return null;
+                return _repo.GetDocumentFileForValidator(AuthenticatedAccountId, selectedDoc.DocumentId);
+            }
+
+            btnOpen.Click += (s, e) =>
+            {
+                try
+                {
+                    var file = LoadSelectedFile();
+                    if (file != null) OpenDocumentFile(file);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception)
+                {
+                    MessageBox.Show(ex.Message, "Open document", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
+            btnPreview.Click += (s, e) =>
+            {
+                try
+                {
+                    var file = LoadSelectedFile();
+                    if (file != null) PreviewDocumentFile(file);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException)
+                {
+                    MessageBox.Show(ex.Message, "Preview document", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
+            btnDownload.Click += (s, e) =>
+            {
+                try
+                {
+                    var file = LoadSelectedFile();
+                    if (file == null) return;
+                    using var saveDialog = new SaveFileDialog { FileName = file.FileName, Title = "Download applicant document" };
+                    if (saveDialog.ShowDialog(this) == DialogResult.OK)
+                        File.WriteAllBytes(saveDialog.FileName, file.Content);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+                {
+                    MessageBox.Show(ex.Message, "Download document", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
 
             lst.SelectedIndexChanged += (s, e) =>
             {
@@ -205,6 +274,7 @@ Notes: {d.MetaNote}";
             }
 
             var chkCard = CreateCard(892, 0, 400, 700, "Validation checklist", "Verify or request correction in DB");
+            var checklistLabels = new List<Label>();
             string[] checks =
             {
                 "☑ Document is readable and complete",
@@ -217,6 +287,7 @@ Notes: {d.MetaNote}";
             foreach (string check in checks)
             {
                 var checkLabel = CreateValidatorWrappedLabel(check, new Font("Segoe UI", 9f), ThemeManager.TextPrimary, 368, new Point(16, checklistY));
+                checklistLabels.Add(checkLabel);
                 chkCard.Controls.Add(checkLabel);
                 checklistY = checkLabel.Bottom + 8;
             }
@@ -225,6 +296,8 @@ Notes: {d.MetaNote}";
             {
                 PlaceholderText = "Add a note for the applicant. Required when requesting a correction.",
                 Multiline = true,
+                WordWrap = true,
+                ScrollBars = ScrollBars.Vertical,
                 Location = new Point(16, checklistY + 8),
                 Size = new Size(368, 140),
                 Font = new Font("Segoe UI", 9f),
@@ -279,7 +352,153 @@ Notes: {d.MetaNote}";
             chkCard.Controls.AddRange(new Control[] { btnVerify, btnCorr });
             chkCard.Height = Math.Max(chkCard.Height, btnVerify.Bottom + 16);
             p.Controls.Add(chkCard);
+
+            void LayoutDocumentCards()
+            {
+                int pageWidth = Math.Max(p.ClientSize.Width, 400);
+                int pageHeight = Math.Max(p.ClientSize.Height, 560);
+                int margin = 16;
+                int gap = 12;
+                bool sideBySide = pageWidth >= 1120;
+                int availableWidth = Math.Max(280, pageWidth - margin * 2 - (sideBySide ? gap * 2 : 0));
+
+                if (sideBySide)
+                {
+                    int queueWidth = (int)(availableWidth * 0.34);
+                    int previewWidth = (int)(availableWidth * 0.37);
+                    int checklistCardWidth = availableWidth - queueWidth - previewWidth;
+                    qCard.Bounds = new Rectangle(margin, 0, queueWidth, pageHeight);
+                    docCard.Bounds = new Rectangle(qCard.Right + gap, 0, previewWidth, pageHeight);
+                    chkCard.Bounds = new Rectangle(docCard.Right + gap, 0, checklistCardWidth, pageHeight);
+                    p.AutoScrollMinSize = Size.Empty;
+                }
+                else
+                {
+                    int cardWidth = availableWidth;
+                    int queueHeight = Math.Max(360, Math.Min(460, pageHeight - 32));
+                    int previewHeight = Math.Max(360, Math.Min(460, pageHeight - 32));
+                    int checklistHeight = Math.Max(460, Math.Min(560, pageHeight - 32));
+                    qCard.Bounds = new Rectangle(margin, 0, cardWidth, queueHeight);
+                    docCard.Bounds = new Rectangle(margin, qCard.Bottom + gap, cardWidth, previewHeight);
+                    chkCard.Bounds = new Rectangle(margin, docCard.Bottom + gap, cardWidth, checklistHeight);
+                    p.AutoScrollMinSize = new Size(0, chkCard.Bottom + margin);
+                }
+
+                int queueInnerWidth = Math.Max(120, qCard.ClientSize.Width - 32);
+                int queueTop = (qCard.Controls.OfType<Label>().FirstOrDefault(label => Equals(label.Tag, "CardSubtitle"))?.Bottom ?? 58) + 16;
+                lst.Location = new Point(16, queueTop);
+                lst.Size = new Size(queueInnerWidth, Math.Max(100, qCard.ClientSize.Height - queueTop - 16));
+
+                int cardInnerWidth = Math.Max(120, docCard.ClientSize.Width - 32);
+                var cardTitle = docCard.Controls.OfType<Label>().FirstOrDefault(label => Equals(label.Tag, "CardTitle"));
+                var cardSubtitle = docCard.Controls.OfType<Label>().FirstOrDefault(label => Equals(label.Tag, "CardSubtitle"));
+                int actionTop = (cardSubtitle?.Bottom ?? cardTitle?.Bottom ?? 50) + 16;
+                actionPanel.Location = new Point(16, actionTop);
+                actionPanel.Width = cardInnerWidth;
+                int buttonGap = 6;
+                int buttonWidth = Math.Max(88, (cardInnerWidth - buttonGap * 3) / 3);
+                foreach (Button button in actionPanel.Controls)
+                {
+                    button.Width = buttonWidth;
+                    button.Height = 36;
+                    button.Margin = new Padding(0, 0, buttonGap, 4);
+                }
+                actionPanel.Height = actionPanel.PreferredSize.Height + 4;
+                lblPreview.Location = new Point(16, actionPanel.Bottom + 8);
+                lblPreview.Size = new Size(cardInnerWidth, Math.Max(100, docCard.ClientSize.Height - lblPreview.Top - 16));
+
+                int checklistWidth = Math.Max(120, chkCard.ClientSize.Width - 32);
+                int checklistTop = (chkCard.Controls.OfType<Label>().FirstOrDefault(label => Equals(label.Tag, "CardSubtitle"))?.Bottom ?? 58) + 16;
+                foreach (Label label in checklistLabels)
+                {
+                    label.Location = new Point(16, checklistTop);
+                    label.MaximumSize = new Size(checklistWidth, 0);
+                    label.Width = checklistWidth;
+                    checklistTop = label.Bottom + 8;
+                }
+                txtRemarks.Location = new Point(16, checklistTop + 8);
+                txtRemarks.Width = checklistWidth;
+                txtRemarks.Height = Math.Min(140, Math.Max(96, chkCard.ClientSize.Height / 4));
+                bool stackChecklistButtons = checklistWidth < 360;
+                int buttonTop = txtRemarks.Bottom + 12;
+                int checklistButtonWidth = stackChecklistButtons ? checklistWidth : (checklistWidth - 16) / 2;
+                btnVerify.Location = new Point(16, buttonTop);
+                btnVerify.Size = new Size(checklistButtonWidth, 40);
+                btnCorr.Location = new Point(16 + (stackChecklistButtons ? 0 : checklistButtonWidth + 16), buttonTop + (stackChecklistButtons ? 48 : 0));
+                btnCorr.Size = new Size(checklistButtonWidth, 40);
+                chkCard.Height = Math.Max(chkCard.Height, btnCorr.Bottom + 16);
+                if (!sideBySide)
+                    p.AutoScrollMinSize = new Size(0, chkCard.Bottom + margin);
+            }
+
+            p.SizeChanged += (s, e) => LayoutDocumentCards();
+            LayoutDocumentCards();
             return p;
+        }
+
+        private static Button CreateDocumentActionButton(string text, Point location)
+        {
+            var button = new Button
+            {
+                Text = text,
+                Location = location,
+                Size = new Size(104, 36),
+                BackColor = ThemeManager.BrandSoftBg,
+                ForeColor = ThemeManager.BrandPrimary,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            button.FlatAppearance.BorderColor = ThemeManager.BorderColor;
+            return button;
+        }
+
+        private static void OpenDocumentFile(DocumentFile file)
+        {
+            string extension = Path.GetExtension(file.FileName);
+            if (!new[] { ".pdf", ".docx", ".jpg", ".jpeg", ".png" }.Contains(extension, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Opening this file type is not supported. You can still download it.");
+
+            string directory = Path.Combine(Path.GetTempPath(), "ScholarshipTracker", "Validator", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            string filePath = Path.Combine(directory, Path.GetFileName(file.FileName));
+            File.WriteAllBytes(filePath, file.Content);
+            Process.Start(new ProcessStartInfo { FileName = filePath, UseShellExecute = true });
+        }
+
+        private static void PreviewDocumentFile(DocumentFile file)
+        {
+            if (file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                using var stream = new MemoryStream(file.Content);
+                using var source = Image.FromStream(stream);
+                using var image = new Bitmap(source);
+                using var preview = new Form
+                {
+                    Text = $"Preview — {file.FileName}",
+                    StartPosition = FormStartPosition.CenterParent,
+                    MinimumSize = new Size(480, 360),
+                    Size = new Size(900, 700),
+                    BackColor = ThemeManager.CardBg
+                };
+                preview.Controls.Add(new PictureBox
+                {
+                    Dock = DockStyle.Fill,
+                    Image = image,
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    BackColor = ThemeManager.CardBg
+                });
+                preview.ShowDialog();
+                return;
+            }
+
+            if (file.ContentType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase))
+            {
+                OpenDocumentFile(file);
+                return;
+            }
+
+            throw new InvalidOperationException("Built-in preview is available for images and PDF files. Use Open or Download for this file type.");
         }
 
         private static Label CreateValidatorWrappedLabel(string text, Font font, Color color, int maxWidth, Point location)
@@ -297,7 +516,12 @@ Notes: {d.MetaNote}";
 
         private Control BuildNotificationsView()
         {
-            return CreateRoleNotificationsView(_repo.GetNotifications(PortalRole.Validator));
+            var items = _repo.GetNotifications(PortalRole.Validator, AuthenticatedAccountId);
+            return CreateRoleNotificationsView(
+                items,
+                () => _repo.GetNotifications(PortalRole.Validator, AuthenticatedAccountId),
+                id => _repo.MarkNotificationRead(id, PortalRole.Validator, AuthenticatedAccountId),
+                () => _repo.MarkAllNotificationsRead(PortalRole.Validator, AuthenticatedAccountId));
         }
     }
 }

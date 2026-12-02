@@ -21,8 +21,11 @@ namespace ScholarshipTracker.WinForms.Shared
         private readonly Dictionary<string, Button> _navButtons = new();
         private string _activeNavKey = "Dashboard";
 
-        protected RoleWorkspaceForm(string rolePrefix, string userName, string userInitials, long authenticatedAccountId = 0)
+        protected RoleWorkspaceForm(string rolePrefix, string userName, string userInitials, long authenticatedAccountId)
         {
+            if (authenticatedAccountId <= 0)
+                throw new InvalidOperationException("A valid authenticated account is required to open this workspace.");
+
             _rolePrefix = rolePrefix;
             UserName = userName;
             UserInitials = userInitials;
@@ -513,9 +516,12 @@ namespace ScholarshipTracker.WinForms.Shared
 
         protected Control CreateRoleNotificationsView(
             IReadOnlyList<NotificationItem> items,
+            Func<IReadOnlyList<NotificationItem>> refreshItems,
+            Action<int> markAsRead,
+            Action markAllAsRead,
             Action<Panel, NotificationActionContext>? configureDetails = null)
         {
-            var page = new Panel();
+            var page = new Panel { AutoScroll = true };
             var unreadCount = items.Count(item => item.IsUnread);
             var filterPanel = new Panel
             {
@@ -531,7 +537,7 @@ namespace ScholarshipTracker.WinForms.Shared
             };
             var tabButtons = new Button[tabs.Length];
             int selectedTab = 0;
-            var notificationRows = new List<(Panel Row, Label Title, Label Date, Label Message, NotificationItem Item)>();
+            var notificationRows = new List<(Panel Row, Label Title, Label Date, Label Message, Button MarkRead, NotificationItem Item)>();
             var firstItem = items.FirstOrDefault();
             var actionContext = new NotificationActionContext(firstItem);
             var listCard = CreateCard(16, 62, 680, 520, "Notifications", $"All {items.Count} · Unread {unreadCount} · Read {items.Count - unreadCount}");
@@ -594,10 +600,46 @@ namespace ScholarshipTracker.WinForms.Shared
             }
             page.Controls.Add(filterPanel);
 
+            var markAllButton = new Button
+            {
+                Text = "Mark All as Read",
+                Location = new Point(16, 76),
+                Size = new Size(160, 32),
+                BackColor = ThemeManager.BrandPrimary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Enabled = unreadCount > 0
+            };
+            markAllButton.FlatAppearance.BorderSize = 0;
+            var refreshStatusLabel = new Label
+            {
+                ForeColor = ThemeManager.DangerFg,
+                Font = new Font("Segoe UI", 8f),
+                Size = new Size(240, 32),
+                Location = new Point(184, 76),
+                Visible = false
+            };
+            listCard.Controls.Add(refreshStatusLabel);
+            markAllButton.Click += (s, e) =>
+            {
+                try
+                {
+                    markAllAsRead();
+                    NavigateTo("Notifications");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    MessageBox.Show(ex.Message, "Notifications", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
+            listCard.Controls.Add(markAllButton);
+
             var notificationList = new Panel
             {
-                Location = new Point(16, 72),
-                Size = new Size(648, 432),
+                Location = new Point(16, 118),
+                Size = new Size(648, 386),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
                 AutoScroll = true,
                 BackColor = listCard.BackColor
@@ -613,13 +655,37 @@ namespace ScholarshipTracker.WinForms.Shared
                 var titleLabel = new Label { Text = item.Title, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
                 var dateLabel = new Label { Text = item.TimeLabel, ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 7.8f), TextAlign = ContentAlignment.TopRight };
                 var messageLabel = new Label { Text = item.Message, ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.2f) };
+                var markReadButton = new Button
+                {
+                    Text = "Mark as Read",
+                    Size = new Size(112, 28),
+                    BackColor = item.IsUnread ? ThemeManager.BrandPrimary : ThemeManager.InputBg,
+                    ForeColor = item.IsUnread ? Color.White : ThemeManager.TextSecondary,
+                    Enabled = item.IsUnread,
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                    Cursor = Cursors.Hand
+                };
+                markReadButton.FlatAppearance.BorderSize = 0;
+                markReadButton.Click += (s, e) =>
+                {
+                    try
+                    {
+                        markAsRead(item.NotificationId);
+                        NavigateTo("Notifications");
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        MessageBox.Show(ex.Message, "Notifications", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                };
                 EventHandler select = (s, e) => SelectNotification(item);
                 row.Click += select;
                 titleLabel.Click += select;
                 dateLabel.Click += select;
                 messageLabel.Click += select;
-                row.Controls.AddRange(new Control[] { titleLabel, dateLabel, messageLabel });
-                notificationRows.Add((row, titleLabel, dateLabel, messageLabel, item));
+                row.Controls.AddRange(new Control[] { titleLabel, dateLabel, messageLabel, markReadButton });
+                notificationRows.Add((row, titleLabel, dateLabel, messageLabel, markReadButton, item));
                 notificationList.Controls.Add(row);
             }
             listCard.Controls.Add(notificationList);
@@ -656,11 +722,12 @@ namespace ScholarshipTracker.WinForms.Shared
                     int messageHeight = TextRenderer.MeasureText(rowData.Item.Message, rowData.Message.Font, new Size(messageWidth, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height;
                     int dateHeight = TextRenderer.MeasureText(rowData.Item.TimeLabel, rowData.Date.Font, new Size(dateWidth, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height;
                     int headerHeight = Math.Max(titleHeight, dateHeight);
-                    int rowHeight = 12 + headerHeight + 6 + messageHeight + 12;
+                    int rowHeight = 12 + headerHeight + 6 + messageHeight + 6 + rowData.MarkRead.Height + 10;
                     rowData.Row.SetBounds(0, rowY, rowWidth, rowHeight);
                     rowData.Title.SetBounds(horizontalPadding, 8, titleWidth, titleHeight);
                     rowData.Date.SetBounds(rowWidth - dateWidth - horizontalPadding, 8, dateWidth, dateHeight);
                     rowData.Message.SetBounds(horizontalPadding, 8 + headerHeight + 6, messageWidth, messageHeight);
+                    rowData.MarkRead.Location = new Point(rowWidth - rowData.MarkRead.Width - horizontalPadding, rowData.Message.Bottom + 6);
                     if (rowData.Row.Visible)
                         rowY += rowHeight + 8;
                 }
@@ -674,13 +741,34 @@ namespace ScholarshipTracker.WinForms.Shared
             {
                 int pageWidth = Math.Max(1, page.ClientSize.Width);
                 int availableHeight = Math.Max(1, page.ClientSize.Height - 62);
-                int cardHeight = Math.Min(520, availableHeight);
+                int cardHeight = Math.Min(520, Math.Max(360, availableHeight));
                 filterPanel.Width = pageWidth;
-                listCard.Width = Math.Max(1, (pageWidth - 24) * 680 / 1128);
-                listCard.Height = cardHeight;
-                detailCard.Location = new Point(listCard.Right + 8, 62);
-                detailCard.Size = new Size(Math.Max(1, pageWidth - detailCard.Left - 8), cardHeight);
-                notificationList.Size = new Size(Math.Max(1, listCard.ClientSize.Width - 32), Math.Max(1, cardHeight - notificationList.Top - 16));
+                bool sideBySide = pageWidth >= 900;
+                if (sideBySide)
+                {
+                    page.AutoScrollMinSize = new Size(pageWidth, 62 + cardHeight + 16);
+                    int listWidth = Math.Max(1, (pageWidth - 24) * 3 / 5);
+                    listCard.SetBounds(16, 62, listWidth, cardHeight);
+                    detailCard.SetBounds(listCard.Right + 8, 62, Math.Max(1, pageWidth - listCard.Right - 24), cardHeight);
+                    notificationList.SetBounds(16, 118, Math.Max(1, listCard.ClientSize.Width - 32), Math.Max(1, cardHeight - 134));
+                }
+                else
+                {
+                    page.AutoScrollMinSize = new Size(pageWidth, 62 + cardHeight * 2 + 24);
+                    listCard.SetBounds(16, 62, Math.Max(1, pageWidth - 32), cardHeight);
+                    detailCard.SetBounds(16, listCard.Bottom + 12, Math.Max(1, pageWidth - 32), cardHeight);
+                    notificationList.SetBounds(16, 118, Math.Max(1, listCard.ClientSize.Width - 32), Math.Max(1, cardHeight - 134));
+                }
+                refreshStatusLabel.SetBounds(markAllButton.Right + 8, 76,
+                    Math.Max(1, listCard.ClientSize.Width - markAllButton.Right - 24), 34);
+                int detailWidth = Math.Max(1, detailCard.ClientSize.Width - 36);
+                foreach (Control control in detailCard.Controls)
+                {
+                    if (Equals(control.Tag, "NotificationCategory") || Equals(control.Tag, "NotificationStatus") || Equals(control.Tag, "NotificationReceived"))
+                        control.MaximumSize = new Size(detailWidth, 0);
+                    else if (Equals(control.Tag, "NotificationMessage"))
+                        control.MaximumSize = new Size(detailWidth, 0);
+                }
                 LayoutNotificationRows();
             }
 
@@ -688,6 +776,27 @@ namespace ScholarshipTracker.WinForms.Shared
             page.SizeChanged += (s, e) => LayoutNotifications();
             page.HandleCreated += (s, e) => page.BeginInvoke((Action)LayoutNotifications);
             LayoutNotifications();
+            var refreshTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+            refreshTimer.Tick += (s, e) =>
+            {
+                if (page.IsDisposed || !string.Equals(_activeNavKey, "Notifications", StringComparison.Ordinal))
+                    return;
+                try
+                {
+                    var latest = refreshItems();
+                    refreshStatusLabel.Text = string.Empty;
+                    refreshStatusLabel.Visible = false;
+                    if (!items.SequenceEqual(latest))
+                        NavigateTo("Notifications");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    refreshStatusLabel.Text = ex.Message;
+                    refreshStatusLabel.Visible = true;
+                }
+            };
+            refreshTimer.Start();
+            page.Disposed += (s, e) => refreshTimer.Dispose();
             return page;
         }
 

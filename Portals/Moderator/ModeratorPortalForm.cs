@@ -10,8 +10,8 @@ namespace ScholarshipTracker.WinForms.Portals.Moderator
     {
         private readonly DatabaseRepository _repo = new();
 
-        public ModeratorPortalForm(string name, string initials)
-            : base("Moderator", name, initials) { }
+        public ModeratorPortalForm(string name, string initials, long authenticatedAccountId)
+            : base("Moderator", name, initials, authenticatedAccountId) { }
 
         protected override System.Collections.Generic.IEnumerable<(string Section, string Key, string Label)> GetNavigationItems() => new[]
         {
@@ -353,7 +353,12 @@ Current Status: {app.Status}";
 
         private Control BuildNotificationsView()
         {
-            return CreateRoleNotificationsView(_repo.GetNotifications(PortalRole.Moderator));
+            var items = _repo.GetNotifications(PortalRole.Moderator, AuthenticatedAccountId);
+            return CreateRoleNotificationsView(
+                items,
+                () => _repo.GetNotifications(PortalRole.Moderator, AuthenticatedAccountId),
+                id => _repo.MarkNotificationRead(id, PortalRole.Moderator, AuthenticatedAccountId),
+                () => _repo.MarkAllNotificationsRead(PortalRole.Moderator, AuthenticatedAccountId));
         }
 
         private static DataGridView CreateModeratorGrid(Point location, Size size, object dataSource, bool responsive = true)
