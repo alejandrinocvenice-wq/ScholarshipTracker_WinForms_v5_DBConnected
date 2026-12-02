@@ -176,7 +176,7 @@ namespace ScholarshipTracker.WinForms.Portals.Moderator
                     lblInfo.Text = $@"Sponsor: {item.Provider}
 Status: {item.Status}
 Deadline: {item.Deadline}
-Eligibility: {item.WhoCanApply}
+Eligibility: {DatabaseRepository.FormatScholarshipEligibility(item.WhoCanApply)}
 Requirements: {item.Requirements}
 
 Description:
@@ -235,7 +235,7 @@ Read only. Only admins can modify scholarships.";
                     profileDetails.Text = $@"Age: {selectedAge}
 Contact: {selectedContact}
 Program: {selectedProgram}
-GPA: {selectedGpa:F2}
+GPA: {selectedGpa:F2} (1.00 is best)
 School: {selectedSchool}
 
 Family Background:
@@ -272,68 +272,138 @@ Family Background:
         {
             var p = new Panel { AutoScroll = true };
             var apps = _repo.GetApplications();
-            var listCard = CreateCard(0, 0, 760, 560, "Applications (Moderator · Read / Update)", "Select an application to approve, reject, or set under review");
+            var documents = _repo.GetDocuments();
+            var listCard = CreateCard(0, 0, 760, 560, "Applications (Moderator · Read / Update)", "Review Applicant information, document verification, and Validator findings before deciding");
             var grid = CreateModeratorGrid(new Point(16, 62), new Size(728, 480), apps);
+            ConfigureGridColumns(grid,
+                ("Code", "Application"), ("Applicant", "Applicant"), ("Program", "Program"),
+                ("Scholarship", "Scholarship"), ("Submitted", "Submitted"), ("Status", "Status"));
             listCard.Controls.Add(grid);
             p.Controls.Add(listCard);
 
             var rev = CreateCard(778, 0, 374, 560, "Review application", "Select an application");
+            rev.AutoScroll = true;
             var applicationDetails = CreateModeratorWrappedLabel(
-                "Select a row from the table to review.",
-                new Font("Segoe UI", 9.2f),
-                ThemeManager.TextPrimary,
-                340,
-                new Point(16, 66));
+                "Select an application row to review the Applicant record and Validator findings.",
+                new Font("Segoe UI", 9.2f), ThemeManager.TextPrimary, 340, new Point(16, 66));
             rev.Controls.Add(applicationDetails);
-
             var cmbDecision = new ComboBox
             {
-                Location = new Point(16, 260),
-                Size = new Size(340, 30),
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = new Font("Segoe UI", 9.5f)
+                Location = new Point(16, 250), Size = new Size(340, 30),
+                DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9.5f)
             };
             cmbDecision.Items.AddRange(new object[] { "Pending", "Under Review", "Approved", "Rejected" });
-            cmbDecision.SelectedIndex = 2;
+            cmbDecision.SelectedIndex = 0;
             rev.Controls.Add(cmbDecision);
-
-            string selectedCode = apps.Count > 0 ? apps[0].Code : "APP-2026-0001";
-            grid.SelectionChanged += (s, e) =>
+            var txtRemarks = new TextBox
             {
-                if (grid.CurrentRow?.DataBoundItem is ApplicationItem app)
-                {
-                    selectedCode = app.Code;
-                    rev.Controls.OfType<Label>().First(l => Equals(l.Tag, "CardSubtitle")).Text = $"{app.Code} · {app.Applicant}";
-                    applicationDetails.Text = $@"Applicant: {app.Applicant}
-Program: {app.Program}
-Scholarship: {app.Scholarship}
-Submitted: {app.Submitted}
-Current Status: {app.Status}";
-                    if (cmbDecision.Items.Contains(app.Status))
-                        cmbDecision.SelectedItem = app.Status;
-                }
+                Location = new Point(16, 292), Size = new Size(340, 100), Multiline = true,
+                WordWrap = true, ScrollBars = ScrollBars.Vertical,
+                PlaceholderText = "Decision remarks or feedback for the Applicant",
+                Font = new Font("Segoe UI", 9f), BackColor = ThemeManager.InputBg, ForeColor = ThemeManager.TextPrimary
             };
+            rev.Controls.Add(txtRemarks);
 
             var btnApprove = new Button
             {
-                Text = "Save status to DB",
-                Location = new Point(16, 310),
-                Size = new Size(165, 36),
-                BackColor = ThemeManager.BrandPrimary,
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+                Text = "Save status and notify Applicant", Location = new Point(16, 404), Size = new Size(260, 38),
+                BackColor = ThemeManager.BrandPrimary, ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold), Cursor = Cursors.Hand
             };
             btnApprove.FlatAppearance.BorderSize = 0;
             btnApprove.Click += (s, e) =>
             {
-                string status = cmbDecision.Text;
-                _repo.UpdateApplicationStatus(selectedCode, status, $"Updated to {status} by Moderator.");
-                MessageBox.Show($"Application {selectedCode} updated to '{status}' in ScholarshipTrackerDB.", "Moderator");
-                NavigateTo("Applications");
+                if (grid.CurrentRow?.DataBoundItem is not ApplicationItem selectedApplication)
+                {
+                    MessageBox.Show("Select an application before saving a decision.", "Moderator", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                try
+                {
+                    _repo.UpdateApplicationStatus(AuthenticatedAccountId, selectedApplication.Code, cmbDecision.Text, txtRemarks.Text.Trim());
+                    MessageBox.Show($"Application {selectedApplication.Code} updated. The Applicant was notified.", "Moderator");
+                    NavigateTo("Applications");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    MessageBox.Show(ex.Message, "Application decision", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             };
             rev.Controls.Add(btnApprove);
             p.Controls.Add(rev);
+
+            void SelectApplication(ApplicationItem app)
+            {
+                rev.Controls.OfType<Label>().First(label => Equals(label.Tag, "CardSubtitle")).Text = $"{app.Code} · {app.Applicant}";
+                var applicantDocuments = documents.Where(document => document.ApplicantId == app.ApplicantId &&
+                    (!document.ApplicationId.HasValue || document.ApplicationId.Value == app.ApplicationId)).ToList();
+                string documentStatus = applicantDocuments.Count == 0
+                    ? "No submitted documents are linked to this application."
+                    : string.Join(Environment.NewLine, applicantDocuments.Select(document =>
+                        $"• {document.DocType}: {document.Status}" +
+                        (string.IsNullOrWhiteSpace(document.Feedback) ? string.Empty : $" — Validator: {document.Feedback}")));
+                bool allVerified = applicantDocuments.Count > 0 && applicantDocuments.All(document =>
+                    document.Status.Equals("Verified", StringComparison.OrdinalIgnoreCase) ||
+                    document.Status.Equals("Validated", StringComparison.OrdinalIgnoreCase) ||
+                    document.Status.Equals("Reviewed", StringComparison.OrdinalIgnoreCase));
+                string personalInfo;
+                try
+                {
+                    var profile = _repo.GetApplicantProfileForStaff(AuthenticatedAccountId, PortalRole.Moderator, app.ApplicantId);
+                    personalInfo = $"Age: {profile.Age} · Contact: {profile.Contact}\nGPA: {profile.Gpa:F2} (1.00 is best) · School: {profile.School}\nFamily background: {profile.FamilyBg}";
+                }
+                catch (InvalidOperationException ex)
+                {
+                    personalInfo = $"Applicant information unavailable: {ex.Message}";
+                }
+                applicationDetails.Text = $@"APPLICANT INFORMATION
+{app.Applicant} · Applicant ID #{app.ApplicantId}
+{personalInfo}
+
+APPLICATION
+Program: {app.Program}
+Scholarship: {app.Scholarship}
+Submitted: {app.Submitted}
+Current status: {app.Status}
+Current remarks: {app.ReviewerNotes}
+
+DOCUMENT VERIFICATION
+{applicantDocuments.Count} submitted document(s). {(allVerified ? "All submitted documents are verified." : "Not all submitted documents are verified.")}
+{documentStatus}";
+                txtRemarks.Text = string.Empty;
+                if (cmbDecision.Items.Contains(app.Status))
+                    cmbDecision.SelectedItem = app.Status;
+                LayoutReviewPanel();
+            }
+
+            void LayoutReviewPanel()
+            {
+                int width = Math.Max(1, rev.ClientSize.Width - 32);
+                applicationDetails.MaximumSize = new Size(width, 0);
+                applicationDetails.Location = new Point(16, (rev.Controls.OfType<Label>().FirstOrDefault(label => Equals(label.Tag, "CardSubtitle"))?.Bottom ?? 46) + 14);
+                cmbDecision.SetBounds(16, applicationDetails.Bottom + 14, width, 30);
+                txtRemarks.SetBounds(16, cmbDecision.Bottom + 12, width, 100);
+                btnApprove.SetBounds(16, txtRemarks.Bottom + 12, width, 42);
+                rev.AutoScrollMinSize = new Size(0, btnApprove.Bottom + 16);
+            }
+
+            grid.SelectionChanged += (s, e) =>
+            {
+                if (grid.CurrentRow?.DataBoundItem is ApplicationItem app)
+                    SelectApplication(app);
+            };
+            rev.SizeChanged += (s, e) => LayoutReviewPanel();
+            if (apps.Count > 0)
+            {
+                grid.ClearSelection();
+                if (grid.Rows.Count > 0)
+                {
+                    grid.Rows[0].Selected = true;
+                    if (grid.Columns.Count > 0)
+                        grid.CurrentCell = grid.Rows[0].Cells.Cast<DataGridViewCell>().First(cell => cell.Visible);
+                }
+                SelectApplication(apps[0]);
+            }
             ConfigureResponsiveTablePage(p, listCard, grid, rev);
             return p;
         }

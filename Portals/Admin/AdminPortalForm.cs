@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Drawing;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 using ScholarshipTracker.WinForms.Shared;
@@ -23,6 +24,9 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
             ("Workspace", "Moderators", "Moderators"),
             ("Workspace", "Validators", "Validators"),
             ("Workspace", "Applicants", "Applicants"),
+            ("Workspace", "Validator Reports", "Validator Reports"),
+            ("Workspace", "Activity Monitoring", "Activity Monitoring"),
+            ("Workspace", "Security Notifications", "Security Notifications"),
             ("Workspace", "Notifications", "Notifications")
         };
 
@@ -34,6 +38,9 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
                 "Moderators" => BuildStaffCrud("Moderators", "Moderator", _repo.GetModerators()),
                 "Validators" => BuildStaffCrud("Validators", "Validator", _repo.GetValidators()),
                 "Applicants" => BuildApplicantsSqlCrud(),
+                "Validator Reports" => BuildValidatorReportsView(),
+                "Activity Monitoring" => BuildActivityMonitoringView(),
+                "Security Notifications" => BuildSecurityNotificationsView(),
                 "Notifications" => BuildNotificationsCrud(),
                 _ => BuildDashboardView()
             };
@@ -236,7 +243,7 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
                 selected = item;
                 txtTitle.Text = item?.Title ?? "";
                 txtProvider.Text = item?.Provider ?? "";
-                txtElig.Text = item?.WhoCanApply ?? "GPA > 2.00";
+                txtElig.Text = item?.WhoCanApply ?? "GPA <= 2.00 (lower is better)";
                 txtReqs.Text = item?.Requirements ?? "TOR, Valid ID";
                 dtpDeadline.Value = ParseDate(item?.Deadline, DateTime.Today.AddMonths(2), dtpDeadline);
                 cmbStatus.SelectedItem = item is not null && item.Status.Equals("Close", StringComparison.OrdinalIgnoreCase) ? "Close" : "Open";
@@ -499,7 +506,7 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
                 ("applicant_id", "ID"),
                 ("applicant_name", "Name"),
                 ("applicant_age", "Age"),
-                ("applicant_gpa", "GPA"),
+                ("applicant_gpa", "GPA (1.00 best)"),
                 ("applicant_program", "Program"),
                 ("applicant_contact_info", "Contact"),
                 ("current_school", "School"));
@@ -531,7 +538,7 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
                 string name = txtName.Text.Trim();
                 if (name.Length == 0) { Warn("Please enter the applicant's name.", txtName); return; }
                 if (!int.TryParse(txtAge.Text.Trim(), out int age) || age < 15 || age > 100) { Warn("Age must be a whole number between 15 and 100.", txtAge); return; }
-                if (!TryParseGpa(txtGpa.Text, out decimal gpa) || gpa < 1.00m || gpa > 5.00m) { Warn("GPA must be a number between 1.00 and 5.00.", txtGpa); return; }
+                if (!TryParseGpa(txtGpa.Text, out decimal gpa) || gpa < 1.00m || gpa > 5.00m) { Warn("GPA must be a number between 1.00 and 5.00. Lower numerical grades are better; scholarship thresholds determine eligibility.", txtGpa); return; }
 
                 var res = selectedId.HasValue
                     ? _repo.UpdateApplicantInSql(selectedId.Value, name, age, txtContact.Text.Trim(), txtProg.Text.Trim(), gpa, txtSchool.Text.Trim(), txtFamily.Text.Trim())
@@ -566,7 +573,7 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
                 new[]
                 {
                     new EditorRow(("Full name", txtName)),
-                    new EditorRow(("Age", txtAge), ("GPA", txtGpa)),
+                    new EditorRow(("Age", txtAge), ("GPA (1.00 best; 1.00–5.00 scale)", txtGpa)),
                     new EditorRow(("Contact", txtContact)),
                     new EditorRow(("Program", txtProg)),
                     new EditorRow(("Current school", txtSchool)),
@@ -584,6 +591,267 @@ namespace ScholarshipTracker.WinForms.Portals.Admin
             p.Controls.Add(side);
             ConfigureResponsiveTablePage(p, tableCard, grid, side);
             return p;
+        }
+
+        // ====================================================================
+        // VALIDATOR REPORTS, AUDIT MONITORING, AND BROADCAST NOTIFICATIONS
+        // ====================================================================
+        private Control BuildValidatorReportsView()
+        {
+            var page = new Panel { AutoScroll = true };
+            var reports = _repo.GetValidatorReports(AuthenticatedAccountId);
+            var listCard = CreateCard(0, 0, 700, 560, "Validator reports", "Allegations require Admin investigation; reports do not prove fraud");
+            var grid = CreateDataGrid(reports);
+            ConfigureGridColumns(grid, ("ReportId", "Report"), ("Applicant", "Applicant"), ("Validator", "Reported by"),
+                ("Reason", "Reason"), ("Status", "Status"), ("Submitted", "Submitted"));
+            listCard.Controls.Add(grid);
+            page.Controls.Add(listCard);
+
+            var detailsCard = CreateCard(716, 0, 436, 560, "Investigation review", "Select a report");
+            detailsCard.AutoScroll = true;
+            var details = new TextBox
+            {
+                Location = new Point(16, 62), Size = new Size(404, 152), Multiline = true, ReadOnly = true,
+                WordWrap = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Segoe UI", 8.8f),
+                BackColor = ThemeManager.CardBg, ForeColor = ThemeManager.TextPrimary
+            };
+            var status = new ComboBox { Location = new Point(16, 224), Size = new Size(404, 30), DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9f) };
+            status.Items.AddRange(new object[] { "Submitted", "Under Investigation", "Resolved", "Dismissed" });
+            var outcome = new TextBox { Location = new Point(16, 264), Size = new Size(404, 86), Multiline = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, PlaceholderText = "Admin findings, decision, and reason", Font = new Font("Segoe UI", 8.8f), BackColor = ThemeManager.InputBg, ForeColor = ThemeManager.TextPrimary };
+            var notifyApplicant = new CheckBox { Text = "Notify Applicant if placed under investigation", Location = new Point(16, 354), Size = new Size(404, 34), ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8f) };
+            var save = MakeButton("Save investigation outcome", ThemeManager.BrandPrimary, Color.White, 404, 38);
+            save.Location = new Point(16, 392);
+            var suspend = MakeButton("Suspend Applicant account", ThemeManager.DangerBg, ThemeManager.DangerFg, 196, 38);
+            suspend.Location = new Point(16, 438);
+            var reactivate = MakeButton("Reactivate account", ThemeManager.SuccessBg, ThemeManager.SuccessFg, 196, 38);
+            reactivate.Location = new Point(224, 438);
+            var downloadEvidence = MakeButton("Download evidence", ThemeManager.BrandSoftBg, ThemeManager.BrandPrimary, 180, 34);
+            downloadEvidence.Location = new Point(16, 484);
+            detailsCard.Controls.AddRange(new Control[] { details, status, outcome, notifyApplicant, save, suspend, reactivate, downloadEvidence });
+            page.Controls.Add(detailsCard);
+            ValidatorReportItem? selected = null;
+
+            void SelectReport(ValidatorReportItem report)
+            {
+                selected = report;
+                string applicantProfile;
+                try
+                {
+                    var profile = _repo.GetApplicantProfileForStaff(AuthenticatedAccountId, PortalRole.Admin, report.ApplicantId);
+                    applicantProfile = $"Name: {profile.Name}; Age: {profile.Age}; Contact: {profile.Contact}; Program: {profile.Program}; GPA: {profile.Gpa:F2} (1.00 is best); School: {profile.School}; Family: {profile.FamilyBg}";
+                }
+                catch (InvalidOperationException ex)
+                {
+                    applicantProfile = $"Applicant profile unavailable: {ex.Message}";
+                }
+                detailsCard.Controls.OfType<Label>().First(label => Equals(label.Tag, "CardSubtitle")).Text = $"Report #{report.ReportId} · {report.Applicant}";
+                details.Text = $@"ALLEGATION — NOT A FINDING
+Submitted: {report.Submitted}
+Reporting Validator: {report.Validator}
+Applicant: {report.Applicant} (#{report.ApplicantId})
+Related document ID: {(report.DocumentId?.ToString() ?? "None")}
+
+Applicant record:
+{applicantProfile}
+
+Reason: {report.Reason}
+Details: {report.Details}
+Evidence notes: {(string.IsNullOrWhiteSpace(report.EvidenceText) ? "None provided" : report.EvidenceText)}
+Evidence file: {(string.IsNullOrWhiteSpace(report.EvidenceFileName) ? "None attached" : report.EvidenceFileName)}
+Current status: {report.Status}
+Prior Admin outcome: {report.Outcome}";
+                status.SelectedItem = report.Status;
+                outcome.Text = report.Outcome;
+                notifyApplicant.Checked = report.Status == "Under Investigation";
+                downloadEvidence.Enabled = report.EvidenceContent is { Length: > 0 };
+            }
+
+            grid.SelectionChanged += (s, e) =>
+            {
+                if (grid.CurrentRow?.DataBoundItem is ValidatorReportItem report)
+                    SelectReport(report);
+            };
+            if (reports.Count > 0)
+            {
+                grid.ClearSelection();
+                grid.Rows[0].Selected = true;
+                if (grid.Columns.Count > 0) grid.CurrentCell = grid.Rows[0].Cells.Cast<DataGridViewCell>().First(cell => cell.Visible);
+                SelectReport(reports[0]);
+            }
+            save.Click += (s, e) =>
+            {
+                if (selected is null) { MessageBox.Show("Select a report first.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (notifyApplicant.Checked && status.Text == "Under Investigation" && string.IsNullOrWhiteSpace(outcome.Text))
+                {
+                    MessageBox.Show("Provide the reason and relevant details before notifying the Applicant.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                try
+                {
+                    _repo.UpdateValidatorReport(AuthenticatedAccountId, selected.ReportId, status.Text, outcome.Text.Trim(), notifyApplicant.Checked);
+                    MessageBox.Show("Investigation status and outcome saved.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    NavigateTo("Validator Reports");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    MessageBox.Show(ex.Message, "Admin report review", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
+            suspend.Click += (s, e) =>
+            {
+                if (selected is null) { MessageBox.Show("Select a report and Applicant first.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (string.IsNullOrWhiteSpace(outcome.Text)) { MessageBox.Show("Record the authorized Admin decision and reason before suspension.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (MessageBox.Show($"Suspend {selected.Applicant}'s account based on your Admin decision? A Validator report alone is not sufficient.", "Confirm Admin account action", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                try
+                {
+                    _repo.SetApplicantAccountActive(AuthenticatedAccountId, selected.ApplicantId, false, outcome.Text.Trim());
+                    MessageBox.Show("Applicant account suspended by Admin decision.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    NavigateTo("Validator Reports");
+                }
+                catch (InvalidOperationException ex) { MessageBox.Show(ex.Message, "Admin account action", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            };
+            reactivate.Click += (s, e) =>
+            {
+                if (selected is null) { MessageBox.Show("Select an Applicant report first.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (string.IsNullOrWhiteSpace(outcome.Text)) { MessageBox.Show("Record the reason for reactivation.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                try
+                {
+                    _repo.SetApplicantAccountActive(AuthenticatedAccountId, selected.ApplicantId, true, outcome.Text.Trim());
+                    MessageBox.Show("Applicant account reactivated.", "Admin", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    NavigateTo("Validator Reports");
+                }
+                catch (InvalidOperationException ex) { MessageBox.Show(ex.Message, "Admin account action", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            };
+            downloadEvidence.Click += (s, e) =>
+            {
+                if (selected?.EvidenceContent is not { Length: > 0 } content) return;
+                using var dialog = new SaveFileDialog { FileName = Path.GetFileName(selected.EvidenceFileName), Title = "Save report evidence" };
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    try { File.WriteAllBytes(dialog.FileName, content); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { MessageBox.Show(ex.Message, "Evidence download", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+                }
+            };
+            detailsCard.SizeChanged += (s, e) =>
+            {
+                int width = Math.Max(1, detailsCard.ClientSize.Width - 32);
+                details.Width = status.Width = outcome.Width = notifyApplicant.Width = save.Width = width;
+                suspend.Width = reactivate.Width = Math.Max(1, (width - 8) / 2);
+                reactivate.Left = suspend.Right + 8;
+                details.Height = Math.Max(180, Math.Min(260, detailsCard.ClientSize.Height / 2));
+                status.Top = details.Bottom + 10;
+                outcome.Top = status.Bottom + 10;
+                notifyApplicant.Top = outcome.Bottom + 8;
+                save.Top = notifyApplicant.Bottom + 8;
+                suspend.Top = reactivate.Top = save.Bottom + 8;
+                downloadEvidence.Top = suspend.Bottom + 8;
+                detailsCard.AutoScrollMinSize = new Size(0, downloadEvidence.Bottom + 12);
+            };
+            ConfigureResponsiveTablePage(page, listCard, grid, detailsCard);
+            return page;
+        }
+
+        private Control BuildActivityMonitoringView()
+        {
+            var page = new Panel { AutoScroll = true };
+            var records = _repo.GetWorkflowActivity(AuthenticatedAccountId, string.Empty, null, string.Empty, null, null);
+            var currentDocuments = _repo.GetDocuments();
+            var currentApplications = _repo.GetApplications();
+            int recordedDocumentReviews = records.Count(item => item.ActivityType == "Document verification/review");
+            int recordedApplicationDecisions = records.Count(item => item.ActivityType == "Application status changed");
+            string currentStatusSummary = $"Recorded Validator document reviews: {recordedDocumentReviews} · Moderator application decisions: {recordedApplicationDecisions}. Current documents — pending: {currentDocuments.Count(item => item.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase) || item.Status.Equals("Submitted", StringComparison.OrdinalIgnoreCase))}, completed: {currentDocuments.Count(item => item.Status.Equals("Verified", StringComparison.OrdinalIgnoreCase) || item.Status.Equals("Validated", StringComparison.OrdinalIgnoreCase) || item.Status.Equals("Reviewed", StringComparison.OrdinalIgnoreCase))}, returned: {currentDocuments.Count(item => item.Status.Equals("Returned for Correction", StringComparison.OrdinalIgnoreCase))}. Applications — pending: {currentApplications.Count(item => item.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase))}, approved: {currentApplications.Count(item => item.Status.Equals("Approved", StringComparison.OrdinalIgnoreCase))}, rejected: {currentApplications.Count(item => item.Status.Equals("Rejected", StringComparison.OrdinalIgnoreCase))}.";
+            var filterCard = CreateCard(0, 0, 1152, 142, "Staff activity monitoring", "Filter actual Validator and Moderator actions by role, user, activity, and date");
+            var role = new ComboBox { Location = new Point(16, 78), Size = new Size(150, 30), DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9f) };
+            role.Items.Add("All roles"); role.Items.AddRange(new object[] { "Validator", "Moderator", "Admin" }); role.SelectedIndex = 0;
+            var user = new ComboBox { Location = new Point(176, 78), Size = new Size(210, 30), DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9f) };
+            user.Items.Add("All users"); user.SelectedIndex = 0;
+            var activityType = new ComboBox { Location = new Point(396, 78), Size = new Size(230, 30), DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9f) };
+            activityType.Items.Add("All activity"); activityType.SelectedIndex = 0;
+            var from = new DateTimePicker { Location = new Point(636, 78), Size = new Size(150, 30), ShowCheckBox = true, Checked = false, Format = DateTimePickerFormat.Short };
+            var to = new DateTimePicker { Location = new Point(796, 78), Size = new Size(150, 30), ShowCheckBox = true, Checked = false, Format = DateTimePickerFormat.Short };
+            var refresh = MakeButton("Apply filters", ThemeManager.BrandPrimary, Color.White, 150, 32);
+            refresh.Location = new Point(962, 77);
+            filterCard.Controls.AddRange(new Control[] { role, user, activityType, from, to, refresh });
+
+            var tableCard = CreateCard(0, 158, 1152, 560, "Activity records", currentStatusSummary);
+            var grid = CreateDataGrid(records);
+            ConfigureGridColumns(grid, ("CreatedAt", "Date"), ("Role", "Role"), ("Actor", "User"),
+                ("ActivityType", "Activity"), ("Target", "Target"), ("Status", "Status"), ("Details", "Details"));
+            tableCard.Controls.Add(grid);
+            page.Controls.AddRange(new Control[] { filterCard, tableCard });
+
+            var userItems = records.Select(item => new { item.ActorAccountId, Label = $"{item.Actor} (#{item.ActorAccountId})" })
+                .DistinctBy(item => item.ActorAccountId).ToList();
+            foreach (var item in userItems) user.Items.Add(item.Label);
+            foreach (string value in records.Select(item => item.ActivityType).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(value => value)) activityType.Items.Add(value);
+            void ApplyFilters()
+            {
+                string roleFilter = role.SelectedIndex <= 0 ? string.Empty : role.Text;
+                long? actorId = null;
+                if (user.SelectedIndex > 0 && user.SelectedIndex - 1 < userItems.Count)
+                    actorId = userItems[user.SelectedIndex - 1].ActorAccountId;
+                string activityFilter = activityType.SelectedIndex <= 0 ? string.Empty : activityType.Text;
+                DateTime? fromDate = from.Checked ? from.Value.Date : null;
+                DateTime? toDate = to.Checked ? to.Value.Date : null;
+                if (fromDate.HasValue && toDate.HasValue && fromDate.Value > toDate.Value)
+                {
+                    MessageBox.Show("The start date must not be later than the end date.", "Activity filters", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                try
+                {
+                    grid.DataSource = _repo.GetWorkflowActivity(AuthenticatedAccountId, roleFilter, actorId, activityFilter, fromDate, toDate);
+                    ConfigureGridColumns(grid, ("CreatedAt", "Date"), ("Role", "Role"), ("Actor", "User"),
+                        ("ActivityType", "Activity"), ("Target", "Target"), ("Status", "Status"), ("Details", "Details"));
+                }
+                catch (InvalidOperationException ex) { MessageBox.Show(ex.Message, "Activity monitoring", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            }
+            refresh.Click += (s, e) => ApplyFilters();
+            return page;
+        }
+
+        private Control BuildSecurityNotificationsView()
+        {
+            var page = new Panel { AutoScroll = true };
+            var card = CreateCard(0, 0, 760, 560, "System security notification", "Broadcast an actual security notice to selected active roles");
+            card.AutoScroll = true;
+            var title = new TextBox { Location = new Point(16, 82), Size = new Size(680, 32), MaxLength = 200, Font = new Font("Segoe UI", 9.5f), BackColor = ThemeManager.InputBg, ForeColor = ThemeManager.TextPrimary };
+            var message = new TextBox { Location = new Point(16, 142), Size = new Size(680, 150), Multiline = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Segoe UI", 9f), BackColor = ThemeManager.InputBg, ForeColor = ThemeManager.TextPrimary, PlaceholderText = "Describe the concern, relevant dates, and recommended protective steps." };
+            var roles = new CheckedListBox { Location = new Point(16, 332), Size = new Size(680, 132), CheckOnClick = true, Font = new Font("Segoe UI", 9f), BackColor = ThemeManager.CardBg, ForeColor = ThemeManager.TextPrimary };
+            foreach (PortalRole targetRole in Enum.GetValues<PortalRole>()) roles.Items.Add(targetRole, true);
+            var send = MakeButton("Send notification to selected roles", ThemeManager.BrandPrimary, Color.White, 680, 42);
+            send.Location = new Point(16, 480);
+            card.Controls.AddRange(new Control[]
+            {
+                new Label { Text = "Notification title", Location = new Point(16, 58), AutoSize = true, ForeColor = ThemeManager.TextPrimary }, title,
+                new Label { Text = "Message and relevant details", Location = new Point(16, 118), AutoSize = true, ForeColor = ThemeManager.TextPrimary }, message,
+                new Label { Text = "Recipients", Location = new Point(16, 308), AutoSize = true, ForeColor = ThemeManager.TextPrimary }, roles, send
+            });
+            send.Click += (s, e) =>
+            {
+                var selectedRoles = roles.CheckedItems.Cast<PortalRole>().ToArray();
+                try
+                {
+                    _repo.SendAdminBroadcastNotifications(AuthenticatedAccountId, selectedRoles, title.Text.Trim(), message.Text.Trim());
+                    MessageBox.Show("Notifications were saved for active accounts in the selected roles.", "Security notification", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    title.Clear(); message.Clear();
+                }
+                catch (InvalidOperationException ex) { MessageBox.Show(ex.Message, "Security notification", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            };
+            page.Controls.Add(card);
+            void LayoutBroadcastForm()
+            {
+                card.Width = Math.Max(400, page.ClientSize.Width - 16);
+                int fieldWidth = Math.Max(1, card.ClientSize.Width - 32);
+                title.Width = message.Width = roles.Width = send.Width = fieldWidth;
+                roles.Height = 132;
+                send.Top = roles.Bottom + 16;
+                card.AutoScrollMinSize = new Size(0, send.Bottom + 20);
+            }
+            page.SizeChanged += (s, e) => LayoutBroadcastForm();
+            card.SizeChanged += (s, e) => LayoutBroadcastForm();
+            LayoutBroadcastForm();
+            return page;
         }
 
         // ====================================================================

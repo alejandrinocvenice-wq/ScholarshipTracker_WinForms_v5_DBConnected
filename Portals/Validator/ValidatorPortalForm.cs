@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Windows.Forms;
 using ScholarshipTracker.WinForms.Shared;
 
@@ -21,6 +22,8 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
         {
             ("Workspace", "Dashboard", "Dashboard"),
             ("Workspace", "Documents", "Documents"),
+            ("Workspace", "Applicant Information", "Applicant Information"),
+            ("Workspace", "Report to Admin", "Report to Admin"),
             ("Workspace", "Notifications", "Notifications")
         };
 
@@ -29,6 +32,8 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
             return navKey switch
             {
                 "Documents" => BuildDocumentValidationView(),
+                "Applicant Information" => BuildApplicantInformationView(),
+                "Report to Admin" => BuildReportAdminView(),
                 "Notifications" => BuildNotificationsView(),
                 _ => BuildDashboardView()
             };
@@ -37,8 +42,9 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
         private Control BuildDashboardView()
         {
             var p = new Panel { AutoScroll = true };
-            var docs = _repo.GetDocumentsForValidator(AuthenticatedAccountId);
-            int pending = docs.Count(d => d.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Submitted", StringComparison.OrdinalIgnoreCase));
+            var docs = _repo.GetAllDocumentsForValidator(AuthenticatedAccountId);
+            var activeDocs = _repo.GetDocumentsForValidator(AuthenticatedAccountId);
+            int pending = activeDocs.Count(d => d.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Submitted", StringComparison.OrdinalIgnoreCase));
             int verified = docs.Count(d => d.Status.Equals("Verified", StringComparison.OrdinalIgnoreCase));
             int correction = docs.Count(d => d.Status.Contains("correction", StringComparison.OrdinalIgnoreCase));
 
@@ -76,7 +82,7 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
             p.SizeChanged += (s, e) => LayoutKpis();
             LayoutKpis();
 
-            var queue = CreateCard(0, 178, 760, 500, "Validation queue (dbo.Document)", "Documents submitted by applicants");
+            var queue = CreateCard(0, 178, 760, 500, "Validation queue (active documents)", "Documents awaiting review");
             var queueGrid = new DataGridView
             {
                 Location = new Point(16, 62),
@@ -86,7 +92,7 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
                 RowHeadersVisible = false,
                 ReadOnly = true,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-                DataSource = docs
+                DataSource = activeDocs
             };
             ConfigureGridColumns(queueGrid,
                 ("DocumentId", "ID"),
@@ -191,13 +197,23 @@ namespace ScholarshipTracker.WinForms.Portals.Validator
             p.Controls.Add(docCard);
 
             DocumentItem? selectedDoc = null;
+            Button btnVerify = null!;
+            bool loadingChecklist = false;
+            var checklistBoxes = new List<CheckBox>();
             void UpdatePreview(DocumentItem? d)
             {
                 selectedDoc = d;
                 bool hasFile = d?.HasStoredFile == true;
                 btnOpen.Enabled = btnPreview.Enabled = btnDownload.Enabled = hasFile;
                 if (d == null)
+                {
+                    loadingChecklist = true;
+                    foreach (var checkBox in checklistBoxes)
+                        checkBox.Checked = false;
+                    loadingChecklist = false;
+                    btnVerify.Enabled = false;
                     return;
+                }
 
                 docCard.Controls.OfType<Label>().First(l => Equals(l.Tag, "CardTitle")).Text = d.DocType;
                 docCard.Controls.OfType<Label>().First(l => Equals(l.Tag, "CardSubtitle")).Text = $"{d.Applicant} · Submitted {d.Uploaded} · {d.Status}";
@@ -208,11 +224,26 @@ Application: {d.Application}
 Document Type: {d.DocType}
 File Name: {(hasFile ? d.FileName : "No file stored for this record")}
 File Type: {(string.IsNullOrWhiteSpace(d.ContentType) ? "Unknown" : d.ContentType)}
-File Size: {d.SizeLabel}
+ File Size: {d.SizeLabel}
 Submission Date: {d.Uploaded}
 Current Status: {d.Status}
+Review Feedback: {(string.IsNullOrWhiteSpace(d.Feedback) ? "None" : d.Feedback)}
 
 {(hasFile ? "Read-only access: open, preview, or download." : "This legacy database record has no stored file content.")}";
+                bool[] progress;
+                try
+                {
+                    progress = JsonSerializer.Deserialize<bool[]>(d.ChecklistJson) ?? Array.Empty<bool>();
+                }
+                catch (JsonException)
+                {
+                    progress = Array.Empty<bool>();
+                }
+                loadingChecklist = true;
+                for (int i = 0; i < checklistBoxes.Count; i++)
+                    checklistBoxes[i].Checked = progress.Length == DatabaseRepository.ValidatorChecklistItemCount && progress[i];
+                loadingChecklist = false;
+                btnVerify.Enabled = checklistBoxes.Count == DatabaseRepository.ValidatorChecklistItemCount && checklistBoxes.All(checkBox => checkBox.Checked);
             }
 
             DocumentFile? LoadSelectedFile()
@@ -262,34 +293,33 @@ Current Status: {d.Status}
                 }
             };
 
-            lst.SelectedIndexChanged += (s, e) =>
-            {
-                if (lst.SelectedIndex >= 0 && lst.SelectedIndex < docs.Count)
-                    UpdatePreview(docs[lst.SelectedIndex]);
-            };
-            if (docs.Count > 0)
-            {
-                lst.SelectedIndex = 0;
-                UpdatePreview(docs[0]);
-            }
-
-            var chkCard = CreateCard(892, 0, 400, 700, "Validation checklist", "Verify or request correction in DB");
-            var checklistLabels = new List<Label>();
+            var chkCard = CreateCard(892, 0, 400, 700, "Validation checklist", "Complete every item before verification");
             string[] checks =
             {
-                "☑ Document is readable and complete",
-                "☑ Name matches the applicant record",
-                "☑ Issued within the required period",
-                "☑ Official stamp or signature present",
-                "☑ File format accepted"
+                "Document is readable and complete",
+                "Name matches the applicant record",
+                "Issued within the required period",
+                "Official stamp or signature present",
+                "File format accepted"
             };
             int checklistY = 70;
             foreach (string check in checks)
             {
-                var checkLabel = CreateValidatorWrappedLabel(check, new Font("Segoe UI", 9f), ThemeManager.TextPrimary, 368, new Point(16, checklistY));
-                checklistLabels.Add(checkLabel);
-                chkCard.Controls.Add(checkLabel);
-                checklistY = checkLabel.Bottom + 8;
+                var checkBox = new CheckBox
+                {
+                    Text = check,
+                    Location = new Point(16, checklistY),
+                    Size = new Size(368, 32),
+                    AutoSize = false,
+                    CheckAlign = ContentAlignment.TopLeft,
+                    TextAlign = ContentAlignment.TopLeft,
+                    Font = new Font("Segoe UI", 9f),
+                    ForeColor = ThemeManager.TextPrimary,
+                    BackColor = Color.Transparent
+                };
+                checklistBoxes.Add(checkBox);
+                chkCard.Controls.Add(checkBox);
+                checklistY = checkBox.Bottom + 8;
             }
 
             var txtRemarks = new TextBox
@@ -306,11 +336,12 @@ Current Status: {d.Status}
             };
             chkCard.Controls.Add(txtRemarks);
 
-            var btnVerify = new Button
+            btnVerify = new Button
             {
                 Text = "✓ Mark as verified",
                 Location = new Point(16, txtRemarks.Bottom + 16),
                 Size = new Size(168, 40),
+                Enabled = false,
                 BackColor = ThemeManager.BrandPrimary,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
@@ -319,10 +350,18 @@ Current Status: {d.Status}
             btnVerify.FlatAppearance.BorderSize = 0;
             btnVerify.Click += (s, e) =>
             {
-                if (selectedDoc == null) return;
-                _repo.UpdateDocumentStatus(selectedDoc.DocumentId, selectedDoc.FileName, "Verified", txtRemarks.Text.Trim());
-                MessageBox.Show($"Document #{selectedDoc.DocumentId} ({selectedDoc.DocType}) marked as Verified in SQL Server.", "Validator");
-                NavigateTo("Documents");
+                if (selectedDoc == null || !checklistBoxes.All(checkBox => checkBox.Checked))
+                    return;
+                try
+                {
+                    _repo.UpdateDocumentStatus(AuthenticatedAccountId, selectedDoc.DocumentId, selectedDoc.FileName, "Verified", txtRemarks.Text.Trim());
+                    MessageBox.Show($"Document #{selectedDoc.DocumentId} ({selectedDoc.DocType}) marked as Verified.", "Validator");
+                    NavigateTo("Documents");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    MessageBox.Show(ex.Message, "Document review", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             };
 
             var btnCorr = new Button
@@ -344,10 +383,50 @@ Current Status: {d.Status}
                     MessageBox.Show("Add a note explaining the requested correction.", "Validator");
                     return;
                 }
-                _repo.UpdateDocumentStatus(selectedDoc.DocumentId, selectedDoc.FileName, "Needs correction", txtRemarks.Text.Trim());
-                MessageBox.Show($"Correction requested for Document #{selectedDoc.DocumentId}.", "Validator");
-                NavigateTo("Documents");
+                try
+                {
+                    _repo.UpdateDocumentStatus(AuthenticatedAccountId, selectedDoc.DocumentId, selectedDoc.FileName, "Returned for Correction", txtRemarks.Text.Trim());
+                    MessageBox.Show($"Correction requested for Document #{selectedDoc.DocumentId}.", "Validator");
+                    NavigateTo("Documents");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    MessageBox.Show(ex.Message, "Document review", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             };
+
+            foreach (var checkBox in checklistBoxes)
+            {
+                EventHandler handler = null!;
+                handler = (s, e) =>
+                {
+                    if (loadingChecklist || selectedDoc == null)
+                        return;
+                    bool[] progress = checklistBoxes.Select(item => item.Checked).ToArray();
+                    try
+                    {
+                        _repo.SaveDocumentChecklistProgress(AuthenticatedAccountId, selectedDoc.DocumentId, progress);
+                        btnVerify.Enabled = progress.Length == DatabaseRepository.ValidatorChecklistItemCount && progress.All(item => item);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        checkBox.CheckedChanged -= handler;
+                        checkBox.Checked = !checkBox.Checked;
+                        checkBox.CheckedChanged += handler;
+                        btnVerify.Enabled = checklistBoxes.Count == DatabaseRepository.ValidatorChecklistItemCount && checklistBoxes.All(item => item.Checked);
+                        MessageBox.Show(ex.Message, "Checklist", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                };
+                checkBox.CheckedChanged += handler;
+            }
+
+            lst.SelectedIndexChanged += (s, e) =>
+            {
+                if (lst.SelectedIndex >= 0 && lst.SelectedIndex < docs.Count)
+                    UpdatePreview(docs[lst.SelectedIndex]);
+            };
+            if (docs.Count > 0)
+                lst.SelectedIndex = 0;
 
             chkCard.Controls.AddRange(new Control[] { btnVerify, btnCorr });
             chkCard.Height = Math.Max(chkCard.Height, btnVerify.Bottom + 16);
@@ -409,12 +488,13 @@ Current Status: {d.Status}
 
                 int checklistWidth = Math.Max(120, chkCard.ClientSize.Width - 32);
                 int checklistTop = (chkCard.Controls.OfType<Label>().FirstOrDefault(label => Equals(label.Tag, "CardSubtitle"))?.Bottom ?? 58) + 16;
-                foreach (Label label in checklistLabels)
+                foreach (CheckBox checkBox in checklistBoxes)
                 {
-                    label.Location = new Point(16, checklistTop);
-                    label.MaximumSize = new Size(checklistWidth, 0);
-                    label.Width = checklistWidth;
-                    checklistTop = label.Bottom + 8;
+                    var measured = TextRenderer.MeasureText(checkBox.Text, checkBox.Font,
+                        new Size(Math.Max(1, checklistWidth - 28), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+                    checkBox.Location = new Point(16, checklistTop);
+                    checkBox.Size = new Size(checklistWidth, Math.Max(30, measured.Height + 4));
+                    checklistTop = checkBox.Bottom + 8;
                 }
                 txtRemarks.Location = new Point(16, checklistTop + 8);
                 txtRemarks.Width = checklistWidth;
@@ -512,6 +592,225 @@ Current Status: {d.Status}
                 MaximumSize = new Size(maxWidth, 0),
                 Location = location
             };
+        }
+
+        private Control BuildApplicantInformationView()
+        {
+            var page = new Panel { AutoScroll = true };
+            var documents = _repo.GetAllDocumentsForValidator(AuthenticatedAccountId);
+            var applicants = documents.Where(document => document.ApplicantId > 0)
+                .GroupBy(document => document.ApplicantId)
+                .Select(group => new
+                {
+                    ApplicantId = group.Key,
+                    Applicant = group.First().Applicant,
+                    SubmittedDocuments = group.Count(),
+                    VerifiedDocuments = group.Count(document => document.Status.Equals("Verified", StringComparison.OrdinalIgnoreCase) ||
+                        document.Status.Equals("Validated", StringComparison.OrdinalIgnoreCase) || document.Status.Equals("Reviewed", StringComparison.OrdinalIgnoreCase))
+                }).ToList();
+            var listCard = CreateCard(0, 0, 520, 560, "Applicants with submitted records", "Read-only Applicant information");
+            var grid = new DataGridView
+            {
+                Location = new Point(16, 62), Size = new Size(488, 480), ReadOnly = true,
+                AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                DataSource = applicants
+            };
+            ConfigureGridColumns(grid, ("ApplicantId", "Applicant ID"), ("Applicant", "Applicant"),
+                ("SubmittedDocuments", "Documents"), ("VerifiedDocuments", "Verified"));
+            listCard.Controls.Add(grid);
+            page.Controls.Add(listCard);
+
+            var detailsCard = CreateCard(536, 0, 600, 560, "Applicant information", "Select an Applicant record");
+            detailsCard.AutoScroll = true;
+            var details = new TextBox
+            {
+                Location = new Point(16, 62), Size = new Size(568, 480), Multiline = true, ReadOnly = true,
+                WordWrap = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None,
+                Font = new Font("Segoe UI", 9.5f), BackColor = ThemeManager.CardBg, ForeColor = ThemeManager.TextPrimary,
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+            };
+            detailsCard.Controls.Add(details);
+            page.Controls.Add(detailsCard);
+
+            void ShowApplicant(int applicantId)
+            {
+                var profile = _repo.GetApplicantProfileForStaff(AuthenticatedAccountId, PortalRole.Validator, applicantId);
+                var submitted = documents.Where(document => document.ApplicantId == applicantId).ToList();
+                string documentLines = submitted.Count == 0 ? "No submitted documents." : string.Join(Environment.NewLine,
+                    submitted.Select(document => $"• {document.DocType} — {document.Status}; submitted {document.Uploaded}" +
+                        (string.IsNullOrWhiteSpace(document.Feedback) ? string.Empty : $"; Validator feedback: {document.Feedback}")));
+                detailsCard.Controls.OfType<Label>().First(label => Equals(label.Tag, "CardSubtitle")).Text = $"{profile.Name} · Applicant #{profile.Id}";
+                details.Text = $@"READ-ONLY APPLICANT RECORD
+Name: {profile.Name}
+Applicant ID: {profile.Id}
+Age: {profile.Age}
+Contact: {profile.Contact}
+Program: {profile.Program}
+GPA: {profile.Gpa:F2} (1.00 is best; lower is better)
+School: {profile.School}
+Family background: {profile.FamilyBg}
+
+SUBMITTED RECORDS
+{documentLines}";
+            }
+
+            grid.SelectionChanged += (s, e) =>
+            {
+                if (grid.CurrentRow?.DataBoundItem is not null)
+                {
+                    try
+                    {
+                        ShowApplicant(Convert.ToInt32(grid.CurrentRow.Cells["ApplicantId"].Value));
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        details.Text = ex.Message;
+                    }
+                }
+            };
+            if (grid.Rows.Count > 0)
+            {
+                grid.Rows[0].Selected = true;
+                if (grid.Columns.Contains("ApplicantId"))
+                    ShowApplicant(Convert.ToInt32(grid.Rows[0].Cells["ApplicantId"].Value));
+            }
+            ConfigureResponsiveTablePage(page, listCard, grid, detailsCard);
+            return page;
+        }
+
+        private Control BuildReportAdminView()
+        {
+            var page = new Panel { AutoScroll = true };
+            var documents = _repo.GetAllDocumentsForValidator(AuthenticatedAccountId);
+            var applicantChoices = documents.Where(document => document.ApplicantId > 0)
+                .GroupBy(document => document.ApplicantId)
+                .Select(group => (Id: group.Key, Name: group.First().Applicant))
+                .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            var card = CreateCard(0, 0, 760, 720, "Report suspected integrity concern", "A report is an allegation for Admin review, not proof or an automatic account action");
+            card.AutoScroll = true;
+            int y = 90;
+            Label AddFieldLabel(string text, int top)
+            {
+                var label = new Label { Text = text, AutoSize = true, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 9f, FontStyle.Bold), Location = new Point(16, top) };
+                card.Controls.Add(label);
+                return label;
+            }
+            AddFieldLabel("Applicant", y);
+            var applicantSelect = new ComboBox { Location = new Point(16, y + 22), Size = new Size(680, 30), DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9.5f) };
+            foreach (var choice in applicantChoices)
+                applicantSelect.Items.Add($"{choice.Name} (#{choice.Id})");
+            card.Controls.Add(applicantSelect);
+            if (applicantChoices.Count > 0) applicantSelect.SelectedIndex = 0;
+            y += 68;
+
+            AddFieldLabel("Related document (optional)", y);
+            var documentSelect = new ComboBox { Location = new Point(16, y + 22), Size = new Size(680, 30), DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9.5f) };
+            card.Controls.Add(documentSelect);
+            y += 68;
+
+            AddFieldLabel("Report reason", y);
+            var reasonSelect = new ComboBox { Location = new Point(16, y + 22), Size = new Size(680, 30), DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9.5f) };
+            reasonSelect.Items.AddRange(new object[] { "Dishonest or false Applicant information", "Falsified, altered, or fraudulent document", "Impersonation or another person's credentials", "Use of another person's personal information or records", "Other suspected inconsistency" });
+            reasonSelect.SelectedIndex = 0;
+            card.Controls.Add(reasonSelect);
+            y += 68;
+
+            AddFieldLabel("Detailed explanation", y);
+            var details = new TextBox { Location = new Point(16, y + 22), Size = new Size(680, 100), Multiline = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Segoe UI", 9f), BackColor = ThemeManager.InputBg, ForeColor = ThemeManager.TextPrimary };
+            card.Controls.Add(details);
+            y += 132;
+
+            AddFieldLabel("Supporting evidence notes", y);
+            var evidenceNotes = new TextBox { Location = new Point(16, y + 22), Size = new Size(680, 84), Multiline = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Segoe UI", 9f), BackColor = ThemeManager.InputBg, ForeColor = ThemeManager.TextPrimary };
+            card.Controls.Add(evidenceNotes);
+            y += 114;
+            var evidenceFileLabel = new Label { Text = "No evidence file attached", Location = new Point(16, y + 10), Size = new Size(420, 32), ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.5f), AutoEllipsis = true };
+            var attachEvidence = new Button { Text = "Attach evidence file", Location = new Point(450, y), Size = new Size(246, 36), BackColor = ThemeManager.BrandSoftBg, ForeColor = ThemeManager.BrandPrimary, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+            attachEvidence.FlatAppearance.BorderColor = ThemeManager.BorderColor;
+            byte[]? evidenceContent = null;
+            string evidenceFileName = string.Empty;
+            attachEvidence.Click += (s, e) =>
+            {
+                using var dialog = new OpenFileDialog { Title = "Attach supporting evidence", CheckFileExists = true, Multiselect = false };
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                var fileInfo = new FileInfo(dialog.FileName);
+                if (fileInfo.Length <= 0 || fileInfo.Length > 25 * 1024 * 1024)
+                {
+                    MessageBox.Show("Evidence files must be between 1 byte and 25 MB.", "Evidence file", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                try
+                {
+                    evidenceContent = File.ReadAllBytes(dialog.FileName);
+                    evidenceFileName = Path.GetFileName(dialog.FileName);
+                    evidenceFileLabel.Text = $"{evidenceFileName} ({fileInfo.Length / 1024} KB)";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    MessageBox.Show(ex.Message, "Evidence file", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
+            card.Controls.AddRange(new Control[] { evidenceFileLabel, attachEvidence });
+            y += 52;
+
+            var submit = new Button { Text = "Submit allegation to Admin", Location = new Point(16, y), Size = new Size(680, 42), BackColor = ThemeManager.BrandPrimary, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9f, FontStyle.Bold), Cursor = Cursors.Hand };
+            submit.FlatAppearance.BorderSize = 0;
+            submit.Click += (s, e) =>
+            {
+                int index = applicantSelect.SelectedIndex;
+                if (index < 0 || index >= applicantChoices.Count)
+                {
+                    MessageBox.Show("Select an Applicant with submitted records.", "Validator report", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                int applicantId = applicantChoices[index].Id;
+                int? documentId = null;
+                if (documentSelect.SelectedIndex > 0)
+                {
+                    string selectedDocumentText = documentSelect.SelectedItem?.ToString() ?? string.Empty;
+                    string documentIdText = selectedDocumentText.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.TrimStart('#') ?? string.Empty;
+                    if (int.TryParse(documentIdText, out int selectedDocumentId) &&
+                        documents.Any(document => document.ApplicantId == applicantId && document.DocumentId == selectedDocumentId))
+                        documentId = selectedDocumentId;
+                }
+                try
+                {
+                    int reportId = _repo.SubmitValidatorReport(AuthenticatedAccountId, applicantId, documentId,
+                        reasonSelect.Text, details.Text, evidenceNotes.Text, evidenceFileName, evidenceContent);
+                    MessageBox.Show($"Report #{reportId} was saved for Admin review. The report is an allegation and does not automatically suspend or delete an account.", "Validator report", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    details.Clear();
+                    evidenceNotes.Clear();
+                    evidenceContent = null;
+                    evidenceFileName = string.Empty;
+                    evidenceFileLabel.Text = "No evidence file attached";
+                }
+                catch (InvalidOperationException ex)
+                {
+                    MessageBox.Show(ex.Message, "Validator report", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
+            card.Controls.Add(submit);
+
+            void RefreshDocumentChoices()
+            {
+                documentSelect.Items.Clear();
+                documentSelect.Items.Add("No specific document");
+                if (applicantSelect.SelectedIndex >= 0 && applicantSelect.SelectedIndex < applicantChoices.Count)
+                {
+                    int id = applicantChoices[applicantSelect.SelectedIndex].Id;
+                    foreach (var document in documents.Where(item => item.ApplicantId == id))
+                        documentSelect.Items.Add($"#{document.DocumentId} {document.DocType} — {document.Status}");
+                }
+                documentSelect.SelectedIndex = 0;
+            }
+            applicantSelect.SelectedIndexChanged += (s, e) => RefreshDocumentChoices();
+            RefreshDocumentChoices();
+            page.Controls.Add(card);
+            card.Width = Math.Max(400, page.ClientSize.Width - 16);
+            page.SizeChanged += (s, e) => card.Width = Math.Max(400, page.ClientSize.Width - 16);
+            card.AutoScrollMinSize = new Size(0, submit.Bottom + 20);
+            return page;
         }
 
         private Control BuildNotificationsView()

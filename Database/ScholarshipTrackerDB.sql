@@ -101,7 +101,10 @@ CREATE TABLE Document (
     document_status           varchar(20),
     actual_file_name          nvarchar(255) NULL,
     content_type              varchar(100) NULL,
-    file_content              varbinary(max) NULL
+    file_content              varbinary(max) NULL,
+    review_status             varchar(50) NOT NULL CONSTRAINT DF_Document_review_status DEFAULT ('Pending'),
+    review_checklist          nvarchar(max) NOT NULL CONSTRAINT DF_Document_review_checklist DEFAULT (N'[]'),
+    review_feedback           nvarchar(max) NOT NULL CONSTRAINT DF_Document_review_feedback DEFAULT (N'')
 );
 
 CREATE TABLE Notifications (
@@ -119,6 +122,37 @@ CREATE TABLE Notifications (
 CREATE INDEX IX_Notifications_Recipient
     ON Notifications (target_role, target_account_id, notif_created_at DESC)
     INCLUDE (notif_status);
+
+CREATE TABLE ValidatorReport (
+    report_id             int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    applicant_id          int NOT NULL,
+    document_id           int NULL,
+    validator_account_id  bigint NOT NULL,
+    reason                nvarchar(200) NOT NULL,
+    details               nvarchar(max) NOT NULL,
+    evidence_text         nvarchar(max) NOT NULL CONSTRAINT DF_ValidatorReport_evidence_text DEFAULT (N''),
+    evidence_file_name    nvarchar(255) NULL,
+    evidence_content      varbinary(max) NULL,
+    report_status         varchar(40) NOT NULL CONSTRAINT DF_ValidatorReport_status DEFAULT ('Submitted'),
+    outcome               nvarchar(max) NOT NULL CONSTRAINT DF_ValidatorReport_outcome DEFAULT (N''),
+    created_at            datetime2 NOT NULL CONSTRAINT DF_ValidatorReport_created DEFAULT SYSUTCDATETIME(),
+    updated_at            datetime2 NOT NULL CONSTRAINT DF_ValidatorReport_updated DEFAULT SYSUTCDATETIME()
+);
+CREATE INDEX IX_ValidatorReport_Status ON ValidatorReport(report_status, created_at DESC);
+
+CREATE TABLE WorkflowAudit (
+    activity_id       int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    actor_account_id  bigint NOT NULL,
+    actor_role        varchar(20) NOT NULL,
+    actor_name        nvarchar(100) NOT NULL,
+    activity_type     nvarchar(120) NOT NULL,
+    target_id         int NOT NULL,
+    target_name       nvarchar(300) NOT NULL,
+    status            nvarchar(50) NOT NULL,
+    details           nvarchar(max) NOT NULL,
+    created_at        datetime2 NOT NULL CONSTRAINT DF_WorkflowAudit_created DEFAULT SYSUTCDATETIME()
+);
+CREATE INDEX IX_WorkflowAudit_Activity ON WorkflowAudit(actor_role, created_at DESC);
 GO
 
 -- ============================================================================
@@ -213,28 +247,28 @@ VALUES
 ('Mhaya Tapiador', 'mhaya@scholarship.edu.ph', 1),
 ('Clark Daren Villabroza', 'clark@scholarship.edu.ph', 1);
 
-INSERT INTO Document (applicant_id, document_message, document_submission_date, document_status)
+INSERT INTO Document (applicant_id, document_message, document_submission_date, document_status, review_status)
 VALUES
-(1, 'Transcript of Records', '2026-10-01', 'Submitted'),
-(2, 'Certificate of Enrollment', '2026-10-02', 'Verified'),
-(3, 'Valid Identification', '2026-10-03', 'Verified'),
-(4, 'Income Certificate', '2026-10-04', 'Pending'),
-(5, 'Recommendation Letter', '2026-10-05', 'Submitted'),
-(6, 'Community Service Record', '2026-10-06', 'Verified'),
-(7, 'Family Income Proof', '2026-10-07', 'Pending'),
-(7, 'Enrollment Certificate', '2026-10-08', 'Verified'),
-(7, 'Leadership Certificate', '2026-10-09', 'Submitted'),
-(10, 'Project Proposal', '2026-10-10', 'Pending'),
-(11, 'Transcript of Records', '2026-10-11', 'Submitted'),
-(12, 'Valid Identification', '2026-10-11', 'Verified'),
-(13, 'Birth Certificate', '2026-10-12', 'Verified'),
-(14, 'Income Certificate', '2026-10-12', 'Pending'),
-(15, 'Recommendation Letter', '2026-10-13', 'Submitted'),
-(16, 'Certificate of Enrollment', '2026-10-13', 'Verified'),
-(17, 'Family Income Proof', '2026-10-14', 'Pending'),
-(18, 'Good Moral Certificate', '2026-10-14', 'Verified'),
-(19, 'Academic Transcript', '2026-10-15', 'Submitted'),
-(20, 'Enrollment Certificate', '2026-10-15', 'Pending');
+(1, 'Transcript of Records', '2026-10-01', 'Submitted', 'Submitted'),
+(2, 'Certificate of Enrollment', '2026-10-02', 'Verified', 'Verified'),
+(3, 'Valid Identification', '2026-10-03', 'Verified', 'Verified'),
+(4, 'Income Certificate', '2026-10-04', 'Pending', 'Pending'),
+(5, 'Recommendation Letter', '2026-10-05', 'Submitted', 'Submitted'),
+(6, 'Community Service Record', '2026-10-06', 'Verified', 'Verified'),
+(7, 'Family Income Proof', '2026-10-07', 'Pending', 'Pending'),
+(7, 'Enrollment Certificate', '2026-10-08', 'Verified', 'Verified'),
+(7, 'Leadership Certificate', '2026-10-09', 'Submitted', 'Submitted'),
+(10, 'Project Proposal', '2026-10-10', 'Pending', 'Pending'),
+(11, 'Transcript of Records', '2026-10-11', 'Submitted', 'Submitted'),
+(12, 'Valid Identification', '2026-10-11', 'Verified', 'Verified'),
+(13, 'Birth Certificate', '2026-10-12', 'Verified', 'Verified'),
+(14, 'Income Certificate', '2026-10-12', 'Pending', 'Pending'),
+(15, 'Recommendation Letter', '2026-10-13', 'Submitted', 'Submitted'),
+(16, 'Certificate of Enrollment', '2026-10-13', 'Verified', 'Verified'),
+(17, 'Family Income Proof', '2026-10-14', 'Pending', 'Pending'),
+(18, 'Good Moral Certificate', '2026-10-14', 'Verified', 'Verified'),
+(19, 'Academic Transcript', '2026-10-15', 'Submitted', 'Submitted'),
+(20, 'Enrollment Certificate', '2026-10-15', 'Pending', 'Pending');
 
 
 GO

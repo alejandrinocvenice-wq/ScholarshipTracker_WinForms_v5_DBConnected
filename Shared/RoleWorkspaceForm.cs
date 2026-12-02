@@ -659,14 +659,16 @@ namespace ScholarshipTracker.WinForms.Shared
                 {
                     Text = "Mark as Read",
                     Size = new Size(112, 28),
-                    BackColor = item.IsUnread ? ThemeManager.BrandPrimary : ThemeManager.InputBg,
-                    ForeColor = item.IsUnread ? Color.White : ThemeManager.TextSecondary,
+                    BackColor = item.IsUnread ? ThemeManager.BrandPrimary : ThemeManager.CardBg,
+                    ForeColor = item.IsUnread ? Color.White : ThemeManager.TextPrimary,
                     Enabled = item.IsUnread,
                     FlatStyle = FlatStyle.Flat,
                     Font = new Font("Segoe UI", 8f, FontStyle.Bold),
-                    Cursor = Cursors.Hand
+                    Cursor = Cursors.Hand,
+                    AccessibleName = "Mark notification as read"
                 };
-                markReadButton.FlatAppearance.BorderSize = 0;
+                markReadButton.FlatAppearance.BorderSize = item.IsUnread ? 0 : 1;
+                markReadButton.FlatAppearance.BorderColor = ThemeManager.BorderColor;
                 markReadButton.Click += (s, e) =>
                 {
                     try
@@ -710,7 +712,7 @@ namespace ScholarshipTracker.WinForms.Shared
 
             void LayoutNotificationRows()
             {
-                int rowWidth = Math.Max(1, notificationList.ClientSize.Width - (notificationRows.Count > 0 ? SystemInformation.VerticalScrollBarWidth : 0) - 2);
+                int rowWidth = Math.Max(1, notificationList.ClientSize.Width - 2);
                 const int horizontalPadding = 12;
                 int dateWidth = Math.Min(180, Math.Max(90, rowWidth / 3));
                 int titleWidth = Math.Max(1, rowWidth - dateWidth - horizontalPadding * 3);
@@ -727,7 +729,12 @@ namespace ScholarshipTracker.WinForms.Shared
                     rowData.Title.SetBounds(horizontalPadding, 8, titleWidth, titleHeight);
                     rowData.Date.SetBounds(rowWidth - dateWidth - horizontalPadding, 8, dateWidth, dateHeight);
                     rowData.Message.SetBounds(horizontalPadding, 8 + headerHeight + 6, messageWidth, messageHeight);
-                    rowData.MarkRead.Location = new Point(rowWidth - rowData.MarkRead.Width - horizontalPadding, rowData.Message.Bottom + 6);
+                    int buttonWidth = Math.Min(112, Math.Max(1, rowWidth - horizontalPadding * 2));
+                    rowData.MarkRead.SetBounds(
+                        Math.Max(horizontalPadding, rowWidth - buttonWidth - horizontalPadding),
+                        rowData.Message.Bottom + 6,
+                        buttonWidth,
+                        rowData.MarkRead.Height);
                     if (rowData.Row.Visible)
                         rowY += rowHeight + 8;
                 }

@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 
 namespace ScholarshipTracker.WinForms.Shared
@@ -19,13 +20,23 @@ namespace ScholarshipTracker.WinForms.Shared
         int ScholarshipId, string Scholarship, string Sponsor,
         string Submitted, string Status, string ReviewerNotes, int DocsUploaded, int DocsTotal);
 
+    public record ValidatorReportItem(
+        int ReportId, int ApplicantId, int? DocumentId, string Applicant, string Validator,
+        string Reason, string Details, string EvidenceText, string EvidenceFileName,
+        byte[]? EvidenceContent, string Status, string Outcome, string Submitted);
+
+    public record WorkflowActivityItem(
+        int ActivityId, long ActorAccountId, string Role, string Actor, string ActivityType,
+        string Target, string Status, string Details, DateTime CreatedAt);
+
     public record ApplicantProfileItem(
         int Id, string Name, int Age, string Contact, string Program, decimal Gpa, string School, string FamilyBg);
 
     public record DocumentItem(
         int DocumentId, int ApplicantId, string FileName, string DocType, string Applicant,
         string Uploaded, string Status, string SizeLabel, string MetaNote,
-        string ContentType = "", bool HasStoredFile = false, int? ApplicationId = null, string Application = "");
+        string ContentType = "", bool HasStoredFile = false, int? ApplicationId = null, string Application = "",
+        string ChecklistJson = "", string Feedback = "");
 
     public record DocumentFile(byte[] Content, string FileName, string ContentType);
 
@@ -272,12 +283,21 @@ namespace ScholarshipTracker.WinForms.Shared
             {
                 using var conn = new SqlConnection(_connectionString);
                 conn.Open();
-                const string sql = @"
-                    SELECT s.scholarship_id, s.scholarship_name, s.s_description, s.eligibility,
-                           s.requirements, s.deadline, s.scholarship_status, s.sponsor,
+                bool legacySchema = HasColumn(conn, "dbo.Scholarship", "title");
+                string titleColumn = legacySchema ? "s.title" : "s.scholarship_name";
+                string descriptionColumn = legacySchema ? "s.description" : "s.s_description";
+                string statusColumn = legacySchema ? "s.status" : "s.scholarship_status";
+                string providerColumn = legacySchema ? "s.provider" : "s.sponsor";
+                string locationColumn = HasColumn(conn, "dbo.Scholarship", "location") ? "s.location" : "'Philippines'";
+                string benefitColumn = HasColumn(conn, "dbo.Scholarship", "benefit") ? "s.benefit" : "''";
+                string requirementsColumn = HasColumn(conn, "dbo.Scholarship", "requirements") ? "s.requirements" : "''";
+                const string sqlTemplate = @"
+                    SELECT s.scholarship_id, {0}, {1}, s.eligibility, {2}, TRY_CONVERT(date, s.deadline), {3}, {4}, {5}, {6},
                            (SELECT COUNT(*) FROM Application a WHERE a.scholarship_id = s.scholarship_id) AS app_count
-                    FROM Scholarship s
+                    FROM dbo.Scholarship s
                     ORDER BY s.scholarship_id ASC;";
+                string sql = string.Format(CultureInfo.InvariantCulture, sqlTemplate, titleColumn, descriptionColumn,
+                    requirementsColumn, statusColumn, providerColumn, locationColumn, benefitColumn);
                 using var cmd = new SqlCommand(sql, conn);
                 using var rdr = cmd.ExecuteReader();
                 var list = new List<ScholarshipItem>();
@@ -291,18 +311,23 @@ namespace ScholarshipTracker.WinForms.Shared
                     string deadline = rdr.IsDBNull(5) ? "" : rdr.GetDateTime(5).ToString("yyyy-MM-dd");
                     string status = rdr.IsDBNull(6) ? "Open" : rdr.GetString(6);
                     string sponsor = rdr.IsDBNull(7) ? "Sponsor" : rdr.GetString(7);
-                    int appCount = rdr.IsDBNull(8) ? 0 : rdr.GetInt32(8);
+                    string location = rdr.IsDBNull(8) ? "Philippines" : rdr.GetString(8);
+                    string benefit = rdr.IsDBNull(9) ? desc : rdr.GetString(9);
+                    int appCount = rdr.IsDBNull(10) ? 0 : rdr.GetInt32(10);
                     string category = sponsor.Equals("Government", StringComparison.OrdinalIgnoreCase) ? "GOVERNMENT" : "FOUNDATION";
 
                     list.Add(new ScholarshipItem(
-                        id, name, category, status, sponsor, "Philippines",
-                        desc, elig, reqs, deadline, desc, appCount, false));
+                        id, name, category, status, sponsor, location,
+                        benefit, FormatScholarshipEligibility(elig), reqs, deadline, desc, appCount, false));
                 }
                 return list;
             }
             catch
             {
-                return _fallbackScholarships.ToList();
+                return _fallbackScholarships.Select(scholarship => scholarship with
+                {
+                    WhoCanApply = FormatScholarshipEligibility(scholarship.WhoCanApply)
+                }).ToList();
             }
         }
 
@@ -319,7 +344,7 @@ namespace ScholarshipTracker.WinForms.Shared
                 using var cmd = new SqlCommand(sql, conn);
                 cmd.Parameters.AddWithValue("@name", item.Title);
                 cmd.Parameters.AddWithValue("@desc", item.Description);
-                cmd.Parameters.AddWithValue("@elig", string.IsNullOrWhiteSpace(item.WhoCanApply) ? "GPA > 2.00" : item.WhoCanApply);
+                cmd.Parameters.AddWithValue("@elig", string.IsNullOrWhiteSpace(item.WhoCanApply) ? "GPA <= 2.00 (lower is better)" : item.WhoCanApply);
                 cmd.Parameters.AddWithValue("@reqs", string.IsNullOrWhiteSpace(item.Requirements) ? "TOR, Valid ID" : item.Requirements);
                 cmd.Parameters.AddWithValue("@deadline", DateTime.TryParse(item.Deadline, out var dt) ? dt.Date : DateTime.Today.AddMonths(2));
                 cmd.Parameters.AddWithValue("@status", string.IsNullOrWhiteSpace(item.Status) ? "Open" : item.Status);
@@ -363,7 +388,7 @@ namespace ScholarshipTracker.WinForms.Shared
                 using var cmd = new SqlCommand(sql, conn);
                 cmd.Parameters.AddWithValue("@name", updated.Title);
                 cmd.Parameters.AddWithValue("@desc", updated.Description);
-                cmd.Parameters.AddWithValue("@elig", string.IsNullOrWhiteSpace(updated.WhoCanApply) ? "GPA > 2.00" : updated.WhoCanApply);
+                cmd.Parameters.AddWithValue("@elig", string.IsNullOrWhiteSpace(updated.WhoCanApply) ? "GPA <= 2.00 (lower is better)" : updated.WhoCanApply);
                 cmd.Parameters.AddWithValue("@reqs", string.IsNullOrWhiteSpace(updated.Requirements) ? "TOR, Valid ID" : updated.Requirements);
                 cmd.Parameters.AddWithValue("@deadline", DateTime.TryParse(updated.Deadline, out var dt) ? dt.Date : DateTime.Today.AddMonths(2));
                 cmd.Parameters.AddWithValue("@status", string.IsNullOrWhiteSpace(updated.Status) ? "Open" : updated.Status);
@@ -574,9 +599,9 @@ namespace ScholarshipTracker.WinForms.Shared
                 ORDER BY a.application_id DESC;";
         }
 
-        private static bool HasColumn(SqlConnection connection, string tableName, string columnName)
+        private static bool HasColumn(SqlConnection connection, string tableName, string columnName, SqlTransaction? transaction = null)
         {
-            using var command = new SqlCommand("SELECT CASE WHEN COL_LENGTH(@tableName, @columnName) IS NULL THEN 0 ELSE 1 END;", connection);
+            using var command = new SqlCommand("SELECT CASE WHEN COL_LENGTH(@tableName, @columnName) IS NULL THEN 0 ELSE 1 END;", connection, transaction);
             command.Parameters.AddWithValue("@tableName", tableName);
             command.Parameters.AddWithValue("@columnName", columnName);
             return Convert.ToInt32(command.ExecuteScalar()) == 1;
@@ -601,27 +626,132 @@ namespace ScholarshipTracker.WinForms.Shared
                 scholarshipId, scholarshipName, sponsor, submitted, status, notes, 3, 3);
         }
 
+        public static bool IsApplicantGpaEligible(decimal? applicantGpa, string scholarshipEligibility, out string message)
+        {
+            if (!applicantGpa.HasValue || applicantGpa.Value < 1.00m || applicantGpa.Value > 5.00m)
+            {
+                message = "Your GPA is missing or invalid. Update your Applicant profile with a GPA from 1.00 to 5.00 before applying.";
+                return false;
+            }
+
+            if (!TryGetMinimumRequiredGpa(scholarshipEligibility, out decimal minimumGpa, out bool hasGpaRequirement) || !hasGpaRequirement)
+            {
+                message = "This scholarship's GPA requirement is missing or invalid, so eligibility cannot be confirmed. Please contact the scholarship administrator.";
+                return false;
+            }
+
+            if (hasGpaRequirement && applicantGpa.Value > minimumGpa)
+            {
+                message = $"Your GPA ({applicantGpa.Value:F2}) is numerically higher than the required grade of {minimumGpa:F2}. On the Philippine college scale, lower numbers are better.";
+                return false;
+            }
+
+            message = string.Empty;
+            return true;
+        }
+
+        public static string FormatScholarshipEligibility(string eligibility)
+        {
+            if (string.IsNullOrWhiteSpace(eligibility))
+                return eligibility;
+
+            Match gpaMatch = Regex.Match(eligibility, @"\b(?:GPA|GWA)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!gpaMatch.Success || eligibility.Contains("(lower is better)", StringComparison.OrdinalIgnoreCase))
+                return eligibility;
+
+            int clauseEnd = eligibility.IndexOfAny(new[] { ',', ';', '\r', '\n' }, gpaMatch.Index);
+            if (clauseEnd < 0)
+                clauseEnd = eligibility.Length;
+            string clause = eligibility[gpaMatch.Index..clauseEnd];
+            if (!TryGetMinimumRequiredGpa(clause, out decimal requiredGrade, out bool hasRequirement) || !hasRequirement)
+                return eligibility;
+
+            var values = Regex.Matches(clause, @"(?<![\w.])\d+(?:\.\d+)?(?![\w.])").Cast<Match>()
+                .Where(match => decimal.TryParse(match.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal value) && value >= 1.00m && value <= 5.00m)
+                .ToArray();
+            if (values.Length == 0)
+                return eligibility;
+
+            string trailingText = clause[(values[^1].Index + values[^1].Length)..].TrimStart(' ', '+', '/', '>', '<', '=');
+            string suffix = trailingText.Length == 0 ? string.Empty : $" {trailingText}";
+            return eligibility[..gpaMatch.Index] + $"GPA <= {requiredGrade:F2} (lower is better)" + suffix + eligibility[clauseEnd..];
+        }
+
+        private static bool TryGetMinimumRequiredGpa(string eligibility, out decimal minimumGpa, out bool hasGpaRequirement)
+        {
+            minimumGpa = 0m;
+            hasGpaRequirement = false;
+            if (string.IsNullOrWhiteSpace(eligibility))
+                return true;
+
+            Match gpaMatch = Regex.Match(eligibility, @"\b(?:GPA|GWA)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!gpaMatch.Success)
+                return true;
+
+            hasGpaRequirement = true;
+            string requirementClause = Regex.Split(eligibility[gpaMatch.Index..], @"[,;\r\n]")[0];
+            var compatibleValues = Regex.Matches(requirementClause, @"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
+                .Cast<Match>()
+                .Select(match => decimal.TryParse(match.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal value)
+                    ? (Valid: value >= 1.00m && value <= 5.00m, Value: value)
+                    : (Valid: false, Value: 0m))
+                .Where(candidate => candidate.Valid)
+                .Select(candidate => candidate.Value)
+                .Distinct()
+                .ToArray();
+
+            if (compatibleValues.Length != 1)
+                return false;
+
+            minimumGpa = compatibleValues[0];
+            return true;
+        }
+
         public (bool SavedToSql, string Message) SubmitApplication(long authenticatedAccountId, int scholarshipId, string applicantName, string scholarshipTitle)
         {
-            if (authenticatedAccountId <= 0)
-                throw new InvalidOperationException("A valid authenticated applicant account is required to submit an application.");
+            if (authenticatedAccountId <= 0 || scholarshipId <= 0)
+                throw new InvalidOperationException("A valid authenticated Applicant account and scholarship are required to submit an application.");
 
             try
             {
                 using var conn = new SqlConnection(_connectionString);
                 conn.Open();
-                bool legacyApplicationSchema = HasColumn(conn, "dbo.Application", "submitted_date");
+                EnsureWorkflowSchema(conn);
+                EnsureNotificationSchema(conn);
+                using var transaction = conn.BeginTransaction();
+                decimal? applicantGpa;
+                string eligibility;
+                using (var eligibilityCommand = new SqlCommand(@"
+                    SELECT applicant.applicant_gpa, scholarship.eligibility
+                    FROM dbo.AuthAccount AS account WITH (UPDLOCK, HOLDLOCK)
+                    INNER JOIN dbo.Applicant AS applicant WITH (UPDLOCK, HOLDLOCK) ON applicant.applicant_id = account.applicant_id
+                    INNER JOIN dbo.Scholarship AS scholarship WITH (UPDLOCK, HOLDLOCK) ON scholarship.scholarship_id = @scholarshipId
+                    WHERE account.account_id = @accountId AND account.role = 'Applicant' AND account.is_active = 1;", conn, transaction))
+                {
+                    eligibilityCommand.Parameters.Add("@accountId", System.Data.SqlDbType.BigInt).Value = authenticatedAccountId;
+                    eligibilityCommand.Parameters.Add("@scholarshipId", System.Data.SqlDbType.Int).Value = scholarshipId;
+                    using var reader = eligibilityCommand.ExecuteReader();
+                    if (!reader.Read())
+                        throw new InvalidOperationException("The Applicant account or selected scholarship is unavailable.");
+                    applicantGpa = reader.IsDBNull(0) ? null : reader.GetDecimal(0);
+                    eligibility = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+                }
+
+                if (!IsApplicantGpaEligible(applicantGpa, eligibility, out string eligibilityMessage))
+                    throw new InvalidOperationException(eligibilityMessage);
+
+                bool legacyApplicationSchema = HasColumn(conn, "dbo.Application", "submitted_date", transaction);
                 string submittedColumn = legacyApplicationSchema ? "submitted_date" : "submission_date";
                 string statusColumn = legacyApplicationSchema ? "status" : "application_status";
                 var insertColumns = new List<string> { "applicant_id", "scholarship_id", submittedColumn, statusColumn };
                 var selectValues = new List<string> { "account.applicant_id", "@scholarshipId", legacyApplicationSchema ? "CONVERT(varchar(10), GETDATE(), 23)" : "CAST(GETDATE() AS date)", "'Pending'" };
                 string applicationCode = $"APP-{DateTime.Now.Year}-{Guid.NewGuid():N}";
-                if (HasColumn(conn, "dbo.Application", "application_code"))
+                if (HasColumn(conn, "dbo.Application", "application_code", transaction))
                 {
                     insertColumns.Insert(0, "application_code");
                     selectValues.Insert(0, "@applicationCode");
                 }
-                bool hasRemarks = HasColumn(conn, "dbo.Application", "remarks");
+                bool hasRemarks = HasColumn(conn, "dbo.Application", "remarks", transaction);
                 if (hasRemarks)
                 {
                     insertColumns.Add("remarks");
@@ -630,24 +760,42 @@ namespace ScholarshipTracker.WinForms.Shared
 
                 string sql = $@"
                     INSERT INTO dbo.Application ({string.Join(", ", insertColumns)})
-                    OUTPUT INSERTED.applicant_id
+                    OUTPUT INSERTED.application_id, INSERTED.applicant_id
                     SELECT {string.Join(", ", selectValues)}
                     FROM dbo.AuthAccount AS account
                     WHERE account.account_id = @accountId AND account.role = 'Applicant' AND account.is_active = 1;";
-                using var cmd = new SqlCommand(sql, conn);
+                using var cmd = new SqlCommand(sql, conn, transaction);
                 cmd.Parameters.AddWithValue("@accountId", authenticatedAccountId);
                 cmd.Parameters.AddWithValue("@scholarshipId", scholarshipId);
                 if (insertColumns.Contains("application_code"))
                     cmd.Parameters.AddWithValue("@applicationCode", applicationCode);
                 if (hasRemarks)
                     cmd.Parameters.AddWithValue("@remarks", "Submitted via Applicant Portal.");
-                object? result = cmd.ExecuteScalar();
-                if (result is null || result == DBNull.Value)
-                    throw new InvalidOperationException("The authenticated applicant account is invalid or inactive.");
-                int applicantId = Convert.ToInt32(result);
-
-                AddRoleNotification(PortalRole.Validator, new NotificationItem(
-                    0, applicantId, "Application submitted for review", $"{applicantName} submitted an application for {scholarshipTitle}.", "Application review", "Just now", true));
+                int applicationId;
+                int applicantId;
+                using (var result = cmd.ExecuteReader())
+                {
+                    if (!result.Read())
+                        throw new InvalidOperationException("The authenticated applicant account is invalid or inactive.");
+                    applicationId = result.GetInt32(0);
+                    applicantId = result.GetInt32(1);
+                }
+                RecordWorkflowActivity(conn, transaction, authenticatedAccountId, PortalRole.Applicant,
+                    "Application submitted", applicationId, scholarshipTitle, "Pending", "Applicant submitted an application for review.");
+                using (var notification = new SqlCommand(@"
+                    INSERT INTO dbo.Notifications
+                        (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                    SELECT NULL, account.account_id, 'Validator', N'Application submitted for review', @message,
+                           N'Application review', CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                    FROM dbo.AuthAccount AS account
+                    INNER JOIN dbo.Validator AS validator ON validator.validator_id = account.staff_id AND validator.is_active = 1
+                    WHERE account.role = 'Validator' AND account.is_active = 1;", conn, transaction))
+                {
+                    notification.Parameters.Add("@message", SqlDbType.NVarChar, -1).Value = $"{applicantName} submitted an application for {scholarshipTitle}.";
+                    if (notification.ExecuteNonQuery() == 0)
+                        throw new InvalidOperationException("No active Validators were available to receive the application for review.");
+                }
+                transaction.Commit();
 
                 return (true, $"Application for {scholarshipTitle} saved to SQL Server (dbo.Application).");
             }
@@ -657,31 +805,518 @@ namespace ScholarshipTracker.WinForms.Shared
             }
         }
 
-        public void UpdateApplicationStatus(string code, string newStatus, string notes)
+        public void UpdateApplicationStatus(long moderatorAccountId, string code, string newStatus, string notes)
         {
-            int appId = 0;
-            if (code.StartsWith("APP-2026-", StringComparison.OrdinalIgnoreCase))
-                int.TryParse(code.Substring(9), out appId);
+            if (moderatorAccountId <= 0 || string.IsNullOrWhiteSpace(code))
+                throw new InvalidOperationException("A signed-in Moderator and a valid application are required.");
+            if (newStatus is not ("Approved" or "Rejected" or "Pending" or "Under Review"))
+                throw new InvalidOperationException("Choose a supported application status.");
+            string codeSuffix = code.Split('-').LastOrDefault() ?? string.Empty;
+            bool hasNumericApplicationId = int.TryParse(codeSuffix, NumberStyles.None, CultureInfo.InvariantCulture, out int appId) && appId > 0;
 
             try
             {
                 using var conn = new SqlConnection(_connectionString);
                 conn.Open();
-                const string sql = "UPDATE Application SET application_status = @st WHERE application_id = @id;";
-                using var cmd = new SqlCommand(sql, conn);
-                cmd.Parameters.AddWithValue("@st", newStatus);
-                cmd.Parameters.AddWithValue("@id", appId);
-                cmd.ExecuteNonQuery();
-            }
-            catch
-            {
-                int idx = _fallbackApplications.FindIndex(a => a.Code.Equals(code, StringComparison.OrdinalIgnoreCase) || a.ApplicationId == appId);
-                if (idx >= 0)
+                EnsureNotificationSchema(conn);
+                EnsureWorkflowSchema(conn);
+                bool legacyApplicationSchema = HasColumn(conn, "dbo.Application", "submitted_date");
+                bool hasApplicationCode = HasColumn(conn, "dbo.Application", "application_code");
+                bool legacyScholarshipSchema = HasColumn(conn, "dbo.Scholarship", "title");
+                string scholarshipTitleColumn = legacyScholarshipSchema ? "s.title" : "s.scholarship_name";
+                if (!hasApplicationCode && !hasNumericApplicationId)
+                    throw new InvalidOperationException("The selected application code is invalid for this database schema.");
+                string applicationPredicate = hasApplicationCode
+                    ? "(a.application_code = @code OR (@id > 0 AND a.application_id = @id))"
+                    : "a.application_id = @id";
+                string statusColumn = legacyApplicationSchema ? "status" : "application_status";
+                bool hasRemarks = HasColumn(conn, "dbo.Application", "remarks");
+                using var transaction = conn.BeginTransaction();
+                string scholarshipTitle;
+                int applicantId;
+                string previousStatus;
+                using (var read = new SqlCommand($@"
+                    SELECT a.application_id, a.applicant_id, ISNULL({scholarshipTitleColumn}, 'Scholarship'), ISNULL(a.{statusColumn}, 'Pending')
+                    FROM dbo.Application AS a WITH (UPDLOCK, HOLDLOCK)
+                    LEFT JOIN dbo.Scholarship AS s ON s.scholarship_id = a.scholarship_id
+                    WHERE {applicationPredicate}
+                      AND EXISTS (SELECT 1 FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.Moderator AS staff ON staff.moderator_id = account.staff_id AND staff.is_active = 1
+                        WHERE account.account_id = @accountId AND account.role = 'Moderator' AND account.is_active = 1);", conn, transaction))
                 {
-                    var app = _fallbackApplications[idx];
-                    _fallbackApplications[idx] = app with { Status = newStatus, ReviewerNotes = notes };
+                    read.Parameters.Add("@id", SqlDbType.Int).Value = hasNumericApplicationId ? appId : 0;
+                    if (hasApplicationCode)
+                        read.Parameters.Add("@code", SqlDbType.VarChar, 100).Value = code;
+                    read.Parameters.Add("@accountId", SqlDbType.BigInt).Value = moderatorAccountId;
+                    using var reader = read.ExecuteReader();
+                    if (!reader.Read())
+                        throw new InvalidOperationException("The application was not found or your Moderator account is unauthorized.");
+                    appId = reader.GetInt32(0);
+                    applicantId = reader.GetInt32(1);
+                    scholarshipTitle = reader.GetString(2);
+                    previousStatus = reader.GetString(3);
                 }
+
+                string updateSql = hasRemarks
+                    ? $"UPDATE dbo.Application SET {statusColumn} = @status, remarks = @notes WHERE application_id = @id;"
+                    : $"UPDATE dbo.Application SET {statusColumn} = @status WHERE application_id = @id;";
+                using (var update = new SqlCommand(updateSql, conn, transaction))
+                {
+                    update.Parameters.Add("@status", SqlDbType.VarChar, 50).Value = newStatus;
+                    update.Parameters.Add("@id", SqlDbType.Int).Value = appId;
+                    if (hasRemarks)
+                        update.Parameters.Add("@notes", SqlDbType.NVarChar, -1).Value = notes.Trim();
+                    if (update.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("The application status could not be updated.");
+                }
+
+                if (!previousStatus.Equals(newStatus, StringComparison.OrdinalIgnoreCase))
+                {
+                    using (var notify = new SqlCommand(@"
+                    INSERT INTO dbo.Notifications
+                        (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                    SELECT applicant.applicant_id, account.account_id, 'Applicant', N'Application status updated', @message,
+                           'Application status', CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                    FROM dbo.AuthAccount AS account
+                    INNER JOIN dbo.Applicant AS applicant ON applicant.applicant_id = account.applicant_id
+                    WHERE account.role = 'Applicant' AND account.is_active = 1 AND applicant.applicant_id = @applicantId;", conn, transaction))
+                {
+                    notify.Parameters.Add("@message", SqlDbType.NVarChar, -1).Value =
+                        $"Your application {code} for {scholarshipTitle} is now {newStatus}." +
+                        (string.IsNullOrWhiteSpace(notes) ? string.Empty : $" Moderator remarks: {notes.Trim()}");
+                    notify.Parameters.Add("@applicantId", SqlDbType.Int).Value = applicantId;
+                    if (notify.ExecuteNonQuery() == 0)
+                        throw new InvalidOperationException("No active Applicant account was found; the status change was not saved.");
+                    }
+                }
+
+                RecordWorkflowActivity(conn, transaction, moderatorAccountId, PortalRole.Moderator,
+                    "Application status changed", appId, code, newStatus,
+                    $"Previous status: {previousStatus}. Remarks: {notes.Trim()}");
+                transaction.Commit();
             }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The application status and Applicant notification could not be saved.", ex);
+            }
+        }
+
+        public ApplicantProfileItem GetApplicantProfileForStaff(long staffAccountId, PortalRole role, int applicantId)
+        {
+            if (staffAccountId <= 0 || applicantId <= 0 || role is not (PortalRole.Validator or PortalRole.Moderator or PortalRole.Admin))
+                throw new InvalidOperationException("An authorized staff account and valid Applicant are required.");
+            string staffTable = role switch
+            {
+                PortalRole.Validator => "Validator",
+                PortalRole.Moderator => "Moderator",
+                PortalRole.Admin => "Admin",
+                _ => throw new InvalidOperationException("This role cannot view Applicant records.")
+            };
+            string staffIdColumn = role switch
+            {
+                PortalRole.Validator => "validator_id",
+                PortalRole.Moderator => "moderator_id",
+                _ => "admin_id"
+            };
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                using var cmd = new SqlCommand($@"
+                    SELECT applicant.applicant_id, applicant.applicant_name, applicant.applicant_age,
+                           applicant.applicant_contact_info, applicant.applicant_program, applicant.applicant_gpa,
+                           applicant.current_school, applicant.family_background
+                    FROM dbo.Applicant AS applicant
+                    WHERE applicant.applicant_id = @applicantId
+                      AND EXISTS (SELECT 1 FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.{staffTable} AS staff ON staff.{staffIdColumn} = account.staff_id AND staff.is_active = 1
+                        WHERE account.account_id = @accountId AND account.role = @role AND account.is_active = 1);", conn);
+                cmd.Parameters.Add("@applicantId", SqlDbType.Int).Value = applicantId;
+                cmd.Parameters.Add("@accountId", SqlDbType.BigInt).Value = staffAccountId;
+                cmd.Parameters.Add("@role", SqlDbType.VarChar, 20).Value = role.ToString();
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read())
+                    throw new InvalidOperationException("The Applicant record could not be found or your staff account is unauthorized.");
+                return new ApplicantProfileItem(reader.GetInt32(0), reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                    reader.IsDBNull(2) ? 0 : reader.GetInt32(2), reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                    reader.IsDBNull(4) ? string.Empty : reader.GetString(4), reader.IsDBNull(5) ? 0m : reader.GetDecimal(5),
+                    reader.IsDBNull(6) ? string.Empty : reader.GetString(6), reader.IsDBNull(7) ? string.Empty : reader.GetString(7));
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("Applicant information could not be loaded from the database.", ex);
+            }
+        }
+
+        public int SubmitValidatorReport(long validatorAccountId, int applicantId, int? documentId,
+            string reason, string details, string evidenceText, string evidenceFileName, byte[]? evidenceContent)
+        {
+            if (validatorAccountId <= 0 || applicantId <= 0 || string.IsNullOrWhiteSpace(reason) || string.IsNullOrWhiteSpace(details))
+                throw new InvalidOperationException("Select an Applicant and provide a report reason and detailed explanation.");
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureNotificationSchema(conn);
+                EnsureWorkflowSchema(conn);
+                using var transaction = conn.BeginTransaction();
+                using (var authorize = new SqlCommand(@"
+                    SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.Validator AS staff ON staff.validator_id = account.staff_id AND staff.is_active = 1
+                        WHERE account.account_id = @accountId AND account.role = 'Validator' AND account.is_active = 1)
+                      AND EXISTS (SELECT 1 FROM dbo.Applicant WHERE applicant_id = @applicantId)
+                      AND (@documentId IS NULL OR EXISTS (SELECT 1 FROM dbo.Document WHERE document_id = @documentId))
+                    THEN 1 ELSE 0 END;", conn, transaction))
+                {
+                    authorize.Parameters.Add("@accountId", SqlDbType.BigInt).Value = validatorAccountId;
+                    authorize.Parameters.Add("@applicantId", SqlDbType.Int).Value = applicantId;
+                    authorize.Parameters.Add("@documentId", SqlDbType.Int).Value = (object?)documentId ?? DBNull.Value;
+                    if (Convert.ToInt32(authorize.ExecuteScalar()) != 1)
+                        throw new InvalidOperationException("The Applicant or document was not found, or your Validator account is unauthorized.");
+                }
+
+                int reportId;
+                using (var insert = new SqlCommand(@"
+                    INSERT INTO dbo.ValidatorReport
+                        (applicant_id, document_id, validator_account_id, reason, details, evidence_text, evidence_file_name, evidence_content, report_status, outcome, created_at, updated_at)
+                    VALUES (@applicantId, @documentId, @validatorId, @reason, @details, @evidenceText, @fileName, @content, 'Submitted', N'', SYSUTCDATETIME(), SYSUTCDATETIME());
+                    SELECT CONVERT(int, SCOPE_IDENTITY());", conn, transaction))
+                {
+                    insert.Parameters.Add("@applicantId", SqlDbType.Int).Value = applicantId;
+                    insert.Parameters.Add("@documentId", SqlDbType.Int).Value = (object?)documentId ?? DBNull.Value;
+                    insert.Parameters.Add("@validatorId", SqlDbType.BigInt).Value = validatorAccountId;
+                    insert.Parameters.Add("@reason", SqlDbType.NVarChar, 200).Value = reason.Trim();
+                    insert.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details.Trim();
+                    insert.Parameters.Add("@evidenceText", SqlDbType.NVarChar, -1).Value = evidenceText.Trim();
+                    insert.Parameters.Add("@fileName", SqlDbType.NVarChar, 255).Value = string.IsNullOrWhiteSpace(evidenceFileName) ? DBNull.Value : evidenceFileName;
+                    insert.Parameters.Add("@content", SqlDbType.VarBinary, -1).Value = (object?)evidenceContent ?? DBNull.Value;
+                    reportId = Convert.ToInt32(insert.ExecuteScalar());
+                }
+
+                const string reportNotice = "A Validator submitted a suspected-integrity report. This is an allegation requiring review, not a finding.";
+                foreach (string targetRole in new[] { "Admin", "Moderator" })
+                {
+                    using var notify = new SqlCommand(@"
+                        INSERT INTO dbo.Notifications
+                            (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                        SELECT NULL, account.account_id, @role, N'Validator report submitted', @message, 'Validator report',
+                               CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                        FROM dbo.AuthAccount AS account
+                        WHERE account.role = @role AND account.is_active = 1
+                          AND ((@role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin staff WHERE staff.admin_id = account.staff_id AND staff.is_active = 1))
+                            OR (@role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator staff WHERE staff.moderator_id = account.staff_id AND staff.is_active = 1)));", conn, transaction);
+                    notify.Parameters.Add("@role", SqlDbType.VarChar, 20).Value = targetRole;
+                    notify.Parameters.Add("@message", SqlDbType.NVarChar, -1).Value = $"Validator report #{reportId} concerns Applicant #{applicantId}. {reportNotice}";
+                    notify.ExecuteNonQuery();
+                }
+                RecordWorkflowActivity(conn, transaction, validatorAccountId, PortalRole.Validator,
+                    "Validator report submitted", reportId, $"Applicant #{applicantId}", "Submitted", reason.Trim());
+                transaction.Commit();
+                return reportId;
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The Validator report and Admin notification could not be saved.", ex);
+            }
+        }
+
+        public List<ValidatorReportItem> GetValidatorReports(long adminAccountId)
+        {
+            if (adminAccountId <= 0)
+                throw new InvalidOperationException("A signed-in Admin account is required to review reports.");
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureWorkflowSchema(conn);
+                using var cmd = new SqlCommand(@"
+                    SELECT report.report_id, report.applicant_id, report.document_id, ISNULL(applicant.applicant_name, ''),
+                           ISNULL(reporter.display_name, 'Unknown Validator'), report.reason, report.details, report.evidence_text,
+                           report.evidence_file_name, report.evidence_content, report.report_status, report.outcome, report.created_at
+                    FROM dbo.ValidatorReport AS report
+                    INNER JOIN dbo.Applicant AS applicant ON applicant.applicant_id = report.applicant_id
+                    LEFT JOIN dbo.AuthAccount AS reporter ON reporter.account_id = report.validator_account_id AND reporter.role = 'Validator'
+                    WHERE EXISTS (SELECT 1 FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.Admin AS staff ON staff.admin_id = account.staff_id AND staff.is_active = 1
+                        WHERE account.account_id = @accountId AND account.role = 'Admin' AND account.is_active = 1)
+                    ORDER BY report.created_at DESC, report.report_id DESC;", conn);
+                cmd.Parameters.Add("@accountId", SqlDbType.BigInt).Value = adminAccountId;
+                using var reader = cmd.ExecuteReader();
+                var reports = new List<ValidatorReportItem>();
+                while (reader.Read())
+                    reports.Add(new ValidatorReportItem(reader.GetInt32(0), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                        reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7),
+                        reader.IsDBNull(8) ? string.Empty : reader.GetString(8), reader.IsDBNull(9) ? null : (byte[])reader[9],
+                        reader.GetString(10), reader.GetString(11), reader.GetDateTime(12).ToLocalTime().ToString("yyyy-MM-dd HH:mm")));
+                return reports;
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("Validator reports could not be loaded for investigation.", ex);
+            }
+        }
+
+        public void UpdateValidatorReport(long adminAccountId, int reportId, string status, string outcome, bool notifyApplicant)
+        {
+            if (adminAccountId <= 0 || reportId <= 0 || status is not ("Submitted" or "Under Investigation" or "Resolved" or "Dismissed"))
+                throw new InvalidOperationException("Choose a valid report and investigation status.");
+            if (notifyApplicant && status == "Under Investigation" && string.IsNullOrWhiteSpace(outcome))
+                throw new InvalidOperationException("Provide the reason and relevant details before notifying the Applicant.");
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureNotificationSchema(conn);
+                EnsureWorkflowSchema(conn);
+                using var transaction = conn.BeginTransaction();
+                int applicantId;
+                string oldStatus;
+                using (var read = new SqlCommand(@"
+                    SELECT report.applicant_id, report.report_status FROM dbo.ValidatorReport AS report WITH (UPDLOCK, HOLDLOCK)
+                    WHERE report.report_id = @reportId AND EXISTS (SELECT 1 FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.Admin AS staff ON staff.admin_id = account.staff_id AND staff.is_active = 1
+                        WHERE account.account_id = @accountId AND account.role = 'Admin' AND account.is_active = 1);", conn, transaction))
+                {
+                    read.Parameters.Add("@reportId", SqlDbType.Int).Value = reportId;
+                    read.Parameters.Add("@accountId", SqlDbType.BigInt).Value = adminAccountId;
+                    using var reader = read.ExecuteReader();
+                    if (!reader.Read())
+                        throw new InvalidOperationException("The report was not found or your Admin account is unauthorized.");
+                    applicantId = reader.GetInt32(0);
+                    oldStatus = reader.GetString(1);
+                }
+                using (var update = new SqlCommand(@"UPDATE dbo.ValidatorReport SET report_status = @status, outcome = @outcome,
+                    updated_at = SYSUTCDATETIME() WHERE report_id = @reportId;", conn, transaction))
+                {
+                    update.Parameters.Add("@status", SqlDbType.VarChar, 40).Value = status;
+                    update.Parameters.Add("@outcome", SqlDbType.NVarChar, -1).Value = outcome.Trim();
+                    update.Parameters.Add("@reportId", SqlDbType.Int).Value = reportId;
+                    update.ExecuteNonQuery();
+                }
+                if (notifyApplicant && status == "Under Investigation" && oldStatus != "Under Investigation")
+                {
+                    using var notify = new SqlCommand(@"
+                        INSERT INTO dbo.Notifications
+                            (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                        SELECT applicant.applicant_id, account.account_id, 'Applicant', N'Your account is under investigation', @message,
+                               'Investigation notice', CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                        FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.Applicant AS applicant ON applicant.applicant_id = account.applicant_id
+                        WHERE account.role = 'Applicant' AND account.is_active = 1 AND applicant.applicant_id = @applicantId;", conn, transaction);
+                    notify.Parameters.Add("@message", SqlDbType.NVarChar, -1).Value =
+                        $"An Admin is reviewing a concern regarding your account. Reason: {outcome.Trim()}. No finding has been made. Contact the Admin team if you need to provide information.";
+                    notify.Parameters.Add("@applicantId", SqlDbType.Int).Value = applicantId;
+                    if (notify.ExecuteNonQuery() == 0)
+                        throw new InvalidOperationException("No active Applicant account was found; the investigation notice could not be delivered.");
+                }
+                RecordWorkflowActivity(conn, transaction, adminAccountId, PortalRole.Admin,
+                    "Validator report investigated", reportId, $"Applicant #{applicantId}", status, outcome.Trim());
+                transaction.Commit();
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The report investigation and notification could not be saved.", ex);
+            }
+        }
+
+        public void SetApplicantAccountActive(long adminAccountId, int applicantId, bool isActive, string reason)
+        {
+            if (adminAccountId <= 0 || applicantId <= 0 || string.IsNullOrWhiteSpace(reason))
+                throw new InvalidOperationException("An Admin decision and reason are required to change account access.");
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureWorkflowSchema(conn);
+                bool hasApplicantActive = HasColumn(conn, "dbo.Applicant", "is_active");
+                using var transaction = conn.BeginTransaction();
+                using (var authorize = new SqlCommand(@"
+                    SELECT COUNT(*) FROM dbo.AuthAccount AS account
+                    INNER JOIN dbo.Admin AS staff ON staff.admin_id = account.staff_id AND staff.is_active = 1
+                    WHERE account.account_id = @adminAccountId AND account.role = 'Admin' AND account.is_active = 1
+                      AND EXISTS (SELECT 1 FROM dbo.AuthAccount AS applicantAccount
+                        WHERE applicantAccount.role = 'Applicant' AND applicantAccount.applicant_id = @applicantId);", conn, transaction))
+                {
+                    authorize.Parameters.Add("@adminAccountId", SqlDbType.BigInt).Value = adminAccountId;
+                    authorize.Parameters.Add("@applicantId", SqlDbType.Int).Value = applicantId;
+                    if (Convert.ToInt32(authorize.ExecuteScalar()) != 1)
+                        throw new InvalidOperationException("The Applicant account was not found or your Admin account is unauthorized.");
+                }
+                using (var update = new SqlCommand($@"
+                    UPDATE dbo.AuthAccount SET is_active = @active WHERE role = 'Applicant' AND applicant_id = @applicantId;
+                    {(hasApplicantActive ? "UPDATE dbo.Applicant SET is_active = @active WHERE applicant_id = @applicantId;" : string.Empty)}", conn, transaction))
+                {
+                    update.Parameters.Add("@active", SqlDbType.Bit).Value = isActive;
+                    update.Parameters.Add("@applicantId", SqlDbType.Int).Value = applicantId;
+                    if (update.ExecuteNonQuery() == 0)
+                        throw new InvalidOperationException("No Applicant account status was changed.");
+                }
+                RecordWorkflowActivity(conn, transaction, adminAccountId, PortalRole.Admin,
+                    isActive ? "Applicant account reactivated" : "Applicant account suspended", applicantId,
+                    $"Applicant #{applicantId}", isActive ? "Active" : "Suspended", reason.Trim());
+                transaction.Commit();
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The Admin account decision could not be saved.", ex);
+            }
+        }
+
+        public void SendAdminBroadcastNotifications(long adminAccountId, IReadOnlyCollection<PortalRole> roles, string title, string message)
+        {
+            if (adminAccountId <= 0 || roles.Count == 0 || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(message))
+                throw new InvalidOperationException("Select at least one recipient role and enter a notification title and message.");
+            if (roles.Any(role => !Enum.IsDefined(role)))
+                throw new InvalidOperationException("One or more notification recipient roles are invalid.");
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureNotificationSchema(conn);
+                EnsureWorkflowSchema(conn);
+                using var transaction = conn.BeginTransaction();
+                using (var authorize = new SqlCommand(@"SELECT COUNT(*) FROM dbo.AuthAccount AS account
+                    INNER JOIN dbo.Admin AS staff ON staff.admin_id = account.staff_id AND staff.is_active = 1
+                    WHERE account.account_id = @accountId AND account.role = 'Admin' AND account.is_active = 1;", conn, transaction))
+                {
+                    authorize.Parameters.Add("@accountId", SqlDbType.BigInt).Value = adminAccountId;
+                    if (Convert.ToInt32(authorize.ExecuteScalar()) != 1)
+                        throw new InvalidOperationException("Only an active Admin can send system notifications.");
+                }
+                int delivered = 0;
+                foreach (PortalRole role in roles.Distinct())
+                {
+                    using var send = new SqlCommand(@"
+                        INSERT INTO dbo.Notifications
+                            (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                        SELECT account.applicant_id, account.account_id, @role, @title, @message, 'Admin broadcast',
+                               CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                        FROM dbo.AuthAccount AS account
+                        WHERE account.role = @role AND account.is_active = 1
+                          AND ((@role = 'Applicant' AND EXISTS (SELECT 1 FROM dbo.Applicant AS applicant WHERE applicant.applicant_id = account.applicant_id))
+                            OR (@role = 'Validator' AND EXISTS (SELECT 1 FROM dbo.Validator AS staff WHERE staff.validator_id = account.staff_id AND staff.is_active = 1))
+                            OR (@role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator AS staff WHERE staff.moderator_id = account.staff_id AND staff.is_active = 1))
+                            OR (@role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin AS staff WHERE staff.admin_id = account.staff_id AND staff.is_active = 1)));", conn, transaction);
+                    send.Parameters.Add("@role", SqlDbType.VarChar, 20).Value = role.ToString();
+                    send.Parameters.Add("@title", SqlDbType.NVarChar, 200).Value = title.Trim();
+                    send.Parameters.Add("@message", SqlDbType.NVarChar, -1).Value = message.Trim();
+                    delivered += send.ExecuteNonQuery();
+                }
+                if (delivered == 0)
+                    throw new InvalidOperationException("No active accounts in the selected roles were available to receive the notification.");
+                RecordWorkflowActivity(conn, transaction, adminAccountId, PortalRole.Admin,
+                    "System notification broadcast", 0, string.Join(", ", roles.Distinct()), "Sent", title.Trim());
+                transaction.Commit();
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The broadcast notifications could not be saved.", ex);
+            }
+        }
+
+        public List<WorkflowActivityItem> GetWorkflowActivity(long adminAccountId, string roleFilter, long? actorAccountId,
+            string activityFilter, DateTime? from, DateTime? to)
+        {
+            if (adminAccountId <= 0)
+                throw new InvalidOperationException("A signed-in Admin account is required to view monitoring records.");
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureWorkflowSchema(conn);
+                using var cmd = new SqlCommand(@"
+                    SELECT activity_id, actor_account_id, actor_role, actor_name, activity_type, target_name, status, details, created_at
+                    FROM dbo.WorkflowAudit
+                    WHERE EXISTS (SELECT 1 FROM dbo.AuthAccount AS account
+                        INNER JOIN dbo.Admin AS staff ON staff.admin_id = account.staff_id AND staff.is_active = 1
+                        WHERE account.account_id = @adminAccountId AND account.role = 'Admin' AND account.is_active = 1)
+                      AND (@role = '' OR actor_role = @role)
+                      AND (@actorId IS NULL OR actor_account_id = @actorId)
+                      AND (@activity = '' OR activity_type = @activity)
+                      AND (@fromDate IS NULL OR created_at >= @fromDate)
+                      AND (@toDate IS NULL OR created_at < DATEADD(day, 1, @toDate))
+                    ORDER BY created_at DESC, activity_id DESC;", conn);
+                cmd.Parameters.Add("@adminAccountId", SqlDbType.BigInt).Value = adminAccountId;
+                cmd.Parameters.Add("@role", SqlDbType.VarChar, 20).Value = roleFilter;
+                cmd.Parameters.Add("@actorId", SqlDbType.BigInt).Value = (object?)actorAccountId ?? DBNull.Value;
+                cmd.Parameters.Add("@activity", SqlDbType.NVarChar, 120).Value = activityFilter;
+                cmd.Parameters.Add("@fromDate", SqlDbType.Date).Value = (object?)from?.Date ?? DBNull.Value;
+                cmd.Parameters.Add("@toDate", SqlDbType.Date).Value = (object?)to?.Date ?? DBNull.Value;
+                using var reader = cmd.ExecuteReader();
+                var activity = new List<WorkflowActivityItem>();
+                while (reader.Read())
+                    activity.Add(new WorkflowActivityItem(reader.GetInt32(0), reader.GetInt64(1), reader.GetString(2),
+                        reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7),
+                        reader.GetDateTime(8).ToLocalTime()));
+                return activity;
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("Staff activity records could not be loaded.", ex);
+            }
+        }
+
+        private static void RecordWorkflowActivity(SqlConnection conn, SqlTransaction transaction, long actorAccountId,
+            PortalRole actorRole, string activityType, int targetId, string targetName, string status, string details)
+        {
+            using var cmd = new SqlCommand(@"
+                INSERT INTO dbo.WorkflowAudit
+                    (actor_account_id, actor_role, actor_name, activity_type, target_id, target_name, status, details, created_at)
+                SELECT account.account_id, account.role, account.display_name, @activityType, @targetId, @targetName, @status, @details, SYSUTCDATETIME()
+                FROM dbo.AuthAccount AS account
+                WHERE account.account_id = @accountId AND account.role = @role AND account.is_active = 1;", conn, transaction);
+            cmd.Parameters.Add("@accountId", SqlDbType.BigInt).Value = actorAccountId;
+            cmd.Parameters.Add("@role", SqlDbType.VarChar, 20).Value = actorRole.ToString();
+            cmd.Parameters.Add("@activityType", SqlDbType.NVarChar, 120).Value = activityType;
+            cmd.Parameters.Add("@targetId", SqlDbType.Int).Value = targetId;
+            cmd.Parameters.Add("@targetName", SqlDbType.NVarChar, 300).Value = targetName;
+            cmd.Parameters.Add("@status", SqlDbType.NVarChar, 50).Value = status;
+            cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
+            if (cmd.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException("The activity could not be recorded for the authenticated account.");
+        }
+
+        private static void EnsureWorkflowSchema(SqlConnection conn)
+        {
+            using var cmd = new SqlCommand(@"
+                IF OBJECT_ID(N'dbo.ValidatorReport', N'U') IS NULL
+                BEGIN
+                    CREATE TABLE dbo.ValidatorReport
+                    (
+                        report_id int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+                        applicant_id int NOT NULL,
+                        document_id int NULL,
+                        validator_account_id bigint NOT NULL,
+                        reason nvarchar(200) NOT NULL,
+                        details nvarchar(max) NOT NULL,
+                        evidence_text nvarchar(max) NOT NULL CONSTRAINT DF_ValidatorReport_evidence_text DEFAULT (N''),
+                        evidence_file_name nvarchar(255) NULL,
+                        evidence_content varbinary(max) NULL,
+                        report_status varchar(40) NOT NULL CONSTRAINT DF_ValidatorReport_status DEFAULT ('Submitted'),
+                        outcome nvarchar(max) NOT NULL CONSTRAINT DF_ValidatorReport_outcome DEFAULT (N''),
+                        created_at datetime2 NOT NULL CONSTRAINT DF_ValidatorReport_created DEFAULT SYSUTCDATETIME(),
+                        updated_at datetime2 NOT NULL CONSTRAINT DF_ValidatorReport_updated DEFAULT SYSUTCDATETIME()
+                    );
+                    CREATE INDEX IX_ValidatorReport_Status ON dbo.ValidatorReport(report_status, created_at DESC);
+                END;
+                IF OBJECT_ID(N'dbo.WorkflowAudit', N'U') IS NULL
+                BEGIN
+                    CREATE TABLE dbo.WorkflowAudit
+                    (
+                        activity_id int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+                        actor_account_id bigint NOT NULL,
+                        actor_role varchar(20) NOT NULL,
+                        actor_name nvarchar(100) NOT NULL,
+                        activity_type nvarchar(120) NOT NULL,
+                        target_id int NOT NULL,
+                        target_name nvarchar(300) NOT NULL,
+                        status nvarchar(50) NOT NULL,
+                        details nvarchar(max) NOT NULL,
+                        created_at datetime2 NOT NULL CONSTRAINT DF_WorkflowAudit_created DEFAULT SYSUTCDATETIME()
+                    );
+                    CREATE INDEX IX_WorkflowAudit_Activity ON dbo.WorkflowAudit(actor_role, created_at DESC);
+                END;", conn);
+            cmd.ExecuteNonQuery();
         }
 
         // ====================================================================
@@ -691,7 +1326,7 @@ namespace ScholarshipTracker.WinForms.Shared
         {
             try
             {
-                return GetDocumentsFromDatabase(null, null);
+                return GetDocumentsFromDatabase(null, null, activeQueueOnly: false);
             }
             catch
             {
@@ -701,12 +1336,22 @@ namespace ScholarshipTracker.WinForms.Shared
 
         public List<DocumentItem> GetDocumentsForValidator(long authenticatedAccountId)
         {
+            return GetValidatorDocuments(authenticatedAccountId, activeQueueOnly: true);
+        }
+
+        public List<DocumentItem> GetAllDocumentsForValidator(long authenticatedAccountId)
+        {
+            return GetValidatorDocuments(authenticatedAccountId, activeQueueOnly: false);
+        }
+
+        private List<DocumentItem> GetValidatorDocuments(long authenticatedAccountId, bool activeQueueOnly)
+        {
             if (authenticatedAccountId <= 0)
                 throw new InvalidOperationException("A signed-in Validator account is required to view submitted documents.");
 
             try
             {
-                return GetDocumentsFromDatabase(authenticatedAccountId, null);
+                return GetDocumentsFromDatabase(authenticatedAccountId, null, activeQueueOnly);
             }
             catch (SqlException ex)
             {
@@ -721,7 +1366,7 @@ namespace ScholarshipTracker.WinForms.Shared
 
             try
             {
-                return GetDocumentsFromDatabase(null, authenticatedAccountId);
+                return GetDocumentsFromDatabase(null, authenticatedAccountId, activeQueueOnly: false);
             }
             catch (SqlException ex)
             {
@@ -729,7 +1374,7 @@ namespace ScholarshipTracker.WinForms.Shared
             }
         }
 
-        private List<DocumentItem> GetDocumentsFromDatabase(long? validatorAccountId, long? applicantAccountId)
+        private List<DocumentItem> GetDocumentsFromDatabase(long? validatorAccountId, long? applicantAccountId, bool activeQueueOnly)
         {
             using var conn = new SqlConnection(_connectionString);
             conn.Open();
@@ -760,7 +1405,6 @@ namespace ScholarshipTracker.WinForms.Shared
             bool hasLegacyApplicantName = HasColumn(conn, "dbo.Document", "applicant_name");
             bool hasMessageColumn = HasColumn(conn, "dbo.Document", "document_message");
             bool hasSubmissionDateColumn = HasColumn(conn, "dbo.Document", "document_submission_date");
-            bool hasDocumentStatusColumn = HasColumn(conn, "dbo.Document", "document_status");
             bool hasLegacyFileName = HasColumn(conn, "dbo.Document", "file_name");
             bool legacyScholarshipSchema = HasColumn(conn, "dbo.Scholarship", "title");
             string applicantIdExpression = hasApplicantId
@@ -771,12 +1415,10 @@ namespace ScholarshipTracker.WinForms.Shared
                 : "COALESCE(ap.applicant_name, 'Unknown applicant')";
             string documentTypeExpression = hasMessageColumn ? "d.document_message" : "d.doc_type";
             string submissionDateExpression = hasSubmissionDateColumn ? "d.document_submission_date" : "TRY_CONVERT(date, d.uploaded_date)";
-            string statusExpression = hasDocumentStatusColumn ? "d.document_status" : "d.status";
+            string statusExpression = "d.review_status";
             string fileNameExpression = hasLegacyFileName ? "COALESCE(d.actual_file_name, d.file_name)" : "d.actual_file_name";
             string scholarshipNameExpression = legacyScholarshipSchema ? "s.title" : "s.scholarship_name";
-            string applicantScope = hasLegacyApplicantName
-                ? $"(account.applicant_id = {applicantIdExpression} OR LOWER(account.display_name) = LOWER(d.applicant_name))"
-                : $"account.applicant_id = {applicantIdExpression}";
+            string applicantScope = $"account.applicant_id = {applicantIdExpression}";
             string applicantJoin = hasApplicantId
                 ? hasLegacyApplicantName
                     ? "(ap.applicant_id = COALESCE(d.applicant_id, app.applicant_id) OR (d.applicant_id IS NULL AND app.applicant_id IS NULL AND LOWER(ap.applicant_name) = LOWER(d.applicant_name)))"
@@ -791,12 +1433,13 @@ namespace ScholarshipTracker.WinForms.Shared
                        ISNULL({statusExpression}, 'Pending'), {fileNameExpression}, d.content_type,
                        CASE WHEN d.file_content IS NULL THEN CAST(0 AS bit) ELSE CAST(1 AS bit) END,
                        DATALENGTH(d.file_content), d.application_id,
-                       ISNULL({scholarshipNameExpression}, 'Unlinked legacy document')
+                       ISNULL({scholarshipNameExpression}, 'Unlinked legacy document'),
+                       ISNULL(d.review_checklist, N'[]'), ISNULL(d.review_feedback, N'')
                 FROM dbo.Document AS d
                 LEFT JOIN dbo.Application AS app ON app.application_id = d.application_id
                 LEFT JOIN dbo.Applicant AS ap ON {applicantJoin}
                 LEFT JOIN dbo.Scholarship AS s ON s.scholarship_id = app.scholarship_id
-                WHERE (@validatorAccountId IS NULL AND @applicantAccountId IS NULL)
+                WHERE ((@validatorAccountId IS NULL AND @applicantAccountId IS NULL)
                    OR (@validatorAccountId IS NOT NULL AND EXISTS (
                     SELECT 1 FROM dbo.AuthAccount AS account
                     INNER JOIN dbo.Validator AS validator ON validator.validator_id = account.staff_id AND validator.is_active = 1
@@ -804,10 +1447,13 @@ namespace ScholarshipTracker.WinForms.Shared
                    OR (@applicantAccountId IS NOT NULL AND EXISTS (
                     SELECT 1 FROM dbo.AuthAccount AS account
                     WHERE account.account_id = @applicantAccountId AND account.role = 'Applicant' AND account.is_active = 1
-                      AND {applicantScope}))
+                      AND {applicantScope})))
+                  AND (@activeQueueOnly = 0 OR LOWER(LTRIM(RTRIM(ISNULL({statusExpression}, 'Pending'))))
+                       NOT IN ('verified', 'validated', 'reviewed', 'returned for correction', 'needs correction'))
                 ORDER BY d.document_id DESC;", conn);
             cmd.Parameters.Add("@validatorAccountId", System.Data.SqlDbType.BigInt).Value = validatorAccountId.HasValue ? validatorAccountId.Value : DBNull.Value;
             cmd.Parameters.Add("@applicantAccountId", System.Data.SqlDbType.BigInt).Value = applicantAccountId.HasValue ? applicantAccountId.Value : DBNull.Value;
+            cmd.Parameters.Add("@activeQueueOnly", System.Data.SqlDbType.Bit).Value = activeQueueOnly;
             using var rdr = cmd.ExecuteReader();
             var list = new List<DocumentItem>();
             while (rdr.Read())
@@ -824,11 +1470,13 @@ namespace ScholarshipTracker.WinForms.Shared
                 long fileLength = rdr.IsDBNull(9) ? 0 : rdr.GetInt64(9);
                 int? applicationId = rdr.IsDBNull(10) ? null : rdr.GetInt32(10);
                 string application = rdr.GetString(11);
+                string checklistJson = rdr.GetString(12);
+                string feedback = rdr.GetString(13);
                 if (applicationId.HasValue)
                     application = $"Application #{applicationId.Value} — {application}";
                 string sizeLabel = fileLength == 0 ? "Unavailable" : $"{Math.Max(1, (fileLength + 1023) / 1024)} KB";
                 list.Add(new DocumentItem(docId, appId, fileName, docType, applicantName, uploaded, status, sizeLabel,
-                    docType, contentType, hasFile, applicationId, application));
+                    docType, contentType, hasFile, applicationId, application, checklistJson, feedback));
             }
             return list;
         }
@@ -942,53 +1590,202 @@ namespace ScholarshipTracker.WinForms.Shared
                 IF COL_LENGTH(N'dbo.Document', N'content_type') IS NULL
                     ALTER TABLE dbo.Document ADD content_type varchar(100) NULL;
                 IF COL_LENGTH(N'dbo.Document', N'file_content') IS NULL
-                    ALTER TABLE dbo.Document ADD file_content varbinary(max) NULL;", conn);
+                    ALTER TABLE dbo.Document ADD file_content varbinary(max) NULL;
+                IF COL_LENGTH(N'dbo.Document', N'review_status') IS NULL
+                    ALTER TABLE dbo.Document ADD review_status varchar(50) NULL;
+                IF COL_LENGTH(N'dbo.Document', N'review_checklist') IS NULL
+                    ALTER TABLE dbo.Document ADD review_checklist nvarchar(max) NULL;
+                IF COL_LENGTH(N'dbo.Document', N'review_feedback') IS NULL
+                    ALTER TABLE dbo.Document ADD review_feedback nvarchar(max) NULL;", conn);
             cmd.ExecuteNonQuery();
+
+            string legacyStatusColumn = HasColumn(conn, "dbo.Document", "document_status") ? "document_status" :
+                HasColumn(conn, "dbo.Document", "status") ? "status" : string.Empty;
+            string migrateReviewStatus = string.IsNullOrEmpty(legacyStatusColumn)
+                ? "UPDATE dbo.Document SET review_status = COALESCE(NULLIF(review_status, ''), 'Pending');"
+                : $@"UPDATE dbo.Document
+                    SET review_status = CASE
+                        WHEN NULLIF(review_status, '') IS NULL
+                          OR (LOWER(LTRIM(RTRIM(review_status))) = 'pending'
+                              AND LOWER(LTRIM(RTRIM(ISNULL([{legacyStatusColumn}], '')))) IN ('verified', 'validated', 'reviewed', 'returned for correction', 'needs correction'))
+                        THEN COALESCE(NULLIF([{legacyStatusColumn}], ''), 'Pending')
+                        ELSE review_status
+                    END;";
+            string migrateLegacyFeedback = HasColumn(conn, "dbo.Document", "remarks")
+                ? "UPDATE dbo.Document SET review_feedback = CONVERT(nvarchar(max), remarks) WHERE ISNULL(review_feedback, N'') = N'' AND LOWER(LTRIM(RTRIM(review_status))) IN ('needs correction', 'returned for correction') AND remarks IS NOT NULL;"
+                : string.Empty;
+            using var migrate = new SqlCommand($@"
+                {migrateReviewStatus}
+                UPDATE dbo.Document SET review_checklist = N'[]' WHERE review_checklist IS NULL;
+                UPDATE dbo.Document SET review_feedback = N'' WHERE review_feedback IS NULL;
+                {migrateLegacyFeedback}
+                ALTER TABLE dbo.Document ALTER COLUMN review_status varchar(50) NOT NULL;
+                ALTER TABLE dbo.Document ALTER COLUMN review_checklist nvarchar(max) NOT NULL;
+                ALTER TABLE dbo.Document ALTER COLUMN review_feedback nvarchar(max) NOT NULL;
+                IF NOT EXISTS (SELECT 1 FROM sys.default_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.Document') AND name = N'DF_Document_review_status')
+                    ALTER TABLE dbo.Document ADD CONSTRAINT DF_Document_review_status DEFAULT ('Pending') FOR review_status;
+                IF NOT EXISTS (SELECT 1 FROM sys.default_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.Document') AND name = N'DF_Document_review_checklist')
+                    ALTER TABLE dbo.Document ADD CONSTRAINT DF_Document_review_checklist DEFAULT (N'[]') FOR review_checklist;
+                IF NOT EXISTS (SELECT 1 FROM sys.default_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.Document') AND name = N'DF_Document_review_feedback')
+                    ALTER TABLE dbo.Document ADD CONSTRAINT DF_Document_review_feedback DEFAULT (N'') FOR review_feedback;", conn);
+            migrate.ExecuteNonQuery();
             _documentSchemaReady = true;
         }
 
-        public void UpdateDocumentStatus(int documentId, string fileName, string newStatus, string note)
+        public const int ValidatorChecklistItemCount = 5;
+
+        public void SaveDocumentChecklistProgress(long validatorAccountId, int documentId, bool[] checklist)
         {
-            int applicantId = 0;
-            bool updatedInDatabase = false;
+            if (validatorAccountId <= 0 || documentId <= 0 || checklist.Length != ValidatorChecklistItemCount)
+                throw new InvalidOperationException("A valid Validator, document, and complete checklist are required.");
+
             try
             {
                 using var conn = new SqlConnection(_connectionString);
                 conn.Open();
-                const string sql = "UPDATE Document SET document_status = @st OUTPUT INSERTED.applicant_id WHERE document_id = @id AND ISNULL(document_status, '') <> @st;";
-                using var cmd = new SqlCommand(sql, conn);
-                cmd.Parameters.AddWithValue("@st", newStatus);
-                cmd.Parameters.AddWithValue("@id", documentId);
-                object? result = cmd.ExecuteScalar();
-                if (result is not null && result != DBNull.Value)
-                {
-                    applicantId = Convert.ToInt32(result);
-                    updatedInDatabase = true;
-                }
+                EnsureDocumentSchema(conn);
+                using var cmd = new SqlCommand(@"
+                    UPDATE dbo.Document SET review_checklist = @checklist
+                    WHERE document_id = @documentId
+                      AND LOWER(LTRIM(RTRIM(review_status))) NOT IN ('verified', 'validated', 'reviewed', 'returned for correction', 'needs correction')
+                      AND EXISTS (SELECT 1 FROM dbo.AuthAccount AS account
+                          INNER JOIN dbo.Validator AS validator ON validator.validator_id = account.staff_id AND validator.is_active = 1
+                          WHERE account.account_id = @accountId AND account.role = 'Validator' AND account.is_active = 1);", conn);
+                cmd.Parameters.Add("@checklist", System.Data.SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(checklist);
+                cmd.Parameters.Add("@documentId", System.Data.SqlDbType.Int).Value = documentId;
+                cmd.Parameters.Add("@accountId", System.Data.SqlDbType.BigInt).Value = validatorAccountId;
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("Checklist progress could not be saved because the document is no longer active or the Validator account is unauthorized.");
             }
-            catch
+            catch (SqlException ex)
             {
-                int idx = _fallbackDocuments.FindIndex(d => d.DocumentId == documentId || d.FileName.Equals(fileName, StringComparison.OrdinalIgnoreCase));
-                if (idx >= 0)
-                {
-                    var d = _fallbackDocuments[idx];
-                    applicantId = d.ApplicantId;
-                    _fallbackDocuments[idx] = d with { Status = newStatus, MetaNote = string.IsNullOrWhiteSpace(note) ? d.MetaNote : note };
-                }
+                throw new InvalidOperationException("Checklist progress could not be saved to the database.", ex);
             }
-
-            if (updatedInDatabase && applicantId > 0 && (newStatus.Equals("Verified", StringComparison.OrdinalIgnoreCase) ||
-                                    newStatus.Equals("Needs correction", StringComparison.OrdinalIgnoreCase)))
-                AddRoleNotification(PortalRole.Moderator, new NotificationItem(
-                    0, 0, "Application validation completed", $"Document {fileName} was validated: {newStatus}.", "Validation complete", "Just now", true));
         }
 
-        public void UpdateDocumentStatus(string fileName, string newStatus, string note)
+        public void UpdateDocumentStatus(long validatorAccountId, int documentId, string fileName, string newStatus, string note)
         {
-            int docId = 0;
-            if (fileName.StartsWith("DOC-", StringComparison.OrdinalIgnoreCase) && fileName.Length >= 7)
-                int.TryParse(fileName.Substring(4, 3), out docId);
-            UpdateDocumentStatus(docId, fileName, newStatus, note);
+            if (validatorAccountId <= 0 || documentId <= 0)
+                throw new InvalidOperationException("A signed-in Validator and a valid document are required.");
+            if (!newStatus.Equals("Verified", StringComparison.OrdinalIgnoreCase) &&
+                !newStatus.Equals("Returned for Correction", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The document review status is not supported.");
+
+            string persistedStatus = newStatus.Equals("Verified", StringComparison.OrdinalIgnoreCase)
+                ? "Verified" : "Returned for Correction";
+            try
+            {
+                using var conn = new SqlConnection(_connectionString);
+                conn.Open();
+                EnsureDocumentSchema(conn);
+                EnsureNotificationSchema(conn);
+                EnsureWorkflowSchema(conn);
+                bool hasApplicantId = HasColumn(conn, "dbo.Document", "applicant_id");
+                bool hasLegacyApplicantName = HasColumn(conn, "dbo.Document", "applicant_name");
+                string applicantIdExpression = hasApplicantId
+                    ? "COALESCE(d.applicant_id, app.applicant_id, ap.applicant_id)"
+                    : "COALESCE(app.applicant_id, ap.applicant_id)";
+                string applicantJoin = hasApplicantId
+                    ? hasLegacyApplicantName
+                        ? "(ap.applicant_id = COALESCE(d.applicant_id, app.applicant_id) OR (d.applicant_id IS NULL AND app.applicant_id IS NULL AND LOWER(ap.applicant_name) = LOWER(d.applicant_name)))"
+                        : "ap.applicant_id = COALESCE(d.applicant_id, app.applicant_id)"
+                    : hasLegacyApplicantName
+                        ? "((app.applicant_id IS NOT NULL AND ap.applicant_id = app.applicant_id) OR (app.applicant_id IS NULL AND LOWER(ap.applicant_name) = LOWER(d.applicant_name)))"
+                        : "ap.applicant_id = app.applicant_id";
+                using var transaction = conn.BeginTransaction();
+                int applicantId;
+                string checklistJson;
+                using (var read = new SqlCommand($@"
+                    SELECT TOP (1) ISNULL({applicantIdExpression}, 0), d.review_checklist
+                    FROM dbo.Document AS d WITH (UPDLOCK, HOLDLOCK)
+                    LEFT JOIN dbo.Application AS app ON app.application_id = d.application_id
+                    LEFT JOIN dbo.Applicant AS ap ON {applicantJoin}
+                    WHERE d.document_id = @documentId
+                      AND LOWER(LTRIM(RTRIM(d.review_status))) NOT IN ('verified', 'validated', 'reviewed', 'returned for correction', 'needs correction')
+                      AND EXISTS (SELECT 1 FROM dbo.AuthAccount AS account
+                          INNER JOIN dbo.Validator AS validator ON validator.validator_id = account.staff_id AND validator.is_active = 1
+                          WHERE account.account_id = @accountId AND account.role = 'Validator' AND account.is_active = 1);", conn, transaction))
+                {
+                    read.Parameters.Add("@documentId", System.Data.SqlDbType.Int).Value = documentId;
+                    read.Parameters.Add("@accountId", System.Data.SqlDbType.BigInt).Value = validatorAccountId;
+                    using var reader = read.ExecuteReader();
+                    if (!reader.Read())
+                        throw new InvalidOperationException("This document is no longer active or your Validator account is not authorized to review it.");
+                    applicantId = reader.GetInt32(0);
+                    checklistJson = reader.IsDBNull(1) ? "[]" : reader.GetString(1);
+                }
+
+                if (applicantId <= 0)
+                    throw new InvalidOperationException("This document is not linked to an Applicant account and cannot be returned or verified.");
+                if (persistedStatus == "Verified")
+                {
+                    bool[]? savedChecklist;
+                    try
+                    {
+                        savedChecklist = JsonSerializer.Deserialize<bool[]>(checklistJson);
+                    }
+                    catch (JsonException ex)
+                    {
+                        throw new InvalidOperationException("The saved validation checklist is invalid. Review and save the checklist again.", ex);
+                    }
+                    if (savedChecklist is null || savedChecklist.Length != ValidatorChecklistItemCount || savedChecklist.Any(checkedItem => !checkedItem))
+                        throw new InvalidOperationException("Complete and save every validation checklist item before marking this document as verified.");
+                }
+
+                using (var update = new SqlCommand(@"
+                    UPDATE dbo.Document
+                    SET review_status = @status, review_feedback = @feedback
+                    WHERE document_id = @documentId
+                      AND LOWER(LTRIM(RTRIM(review_status))) NOT IN ('verified', 'validated', 'reviewed', 'returned for correction', 'needs correction');", conn, transaction))
+                {
+                    update.Parameters.Add("@status", System.Data.SqlDbType.VarChar, 50).Value = persistedStatus;
+                    update.Parameters.Add("@feedback", System.Data.SqlDbType.NVarChar, -1).Value = note.Trim();
+                    update.Parameters.Add("@documentId", System.Data.SqlDbType.Int).Value = documentId;
+                    if (update.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("This document has already been reviewed and is no longer in the active queue.");
+                }
+
+                string applicantTitle = persistedStatus == "Verified" ? "Document verified" : "Document returned for correction";
+                string applicantMessage = persistedStatus == "Verified"
+                    ? $"Your {fileName} document was verified by a Validator." + (string.IsNullOrWhiteSpace(note) ? string.Empty : $" Feedback: {note.Trim()}")
+                    : $"Your {fileName} document was returned for correction. Reason: {note.Trim()}";
+                using (var applicantNotification = new SqlCommand(@"
+                    INSERT INTO dbo.Notifications
+                        (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                    SELECT applicant.applicant_id, account.account_id, 'Applicant', @title, @message, 'Document validation',
+                           CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                    FROM dbo.AuthAccount AS account
+                    INNER JOIN dbo.Applicant AS applicant ON applicant.applicant_id = account.applicant_id
+                    WHERE account.role = 'Applicant' AND account.is_active = 1 AND account.applicant_id = @applicantId;", conn, transaction))
+                {
+                    applicantNotification.Parameters.Add("@title", System.Data.SqlDbType.NVarChar, 200).Value = applicantTitle;
+                    applicantNotification.Parameters.Add("@message", System.Data.SqlDbType.NVarChar, -1).Value = applicantMessage;
+                    applicantNotification.Parameters.Add("@applicantId", System.Data.SqlDbType.Int).Value = applicantId;
+                    if (applicantNotification.ExecuteNonQuery() == 0)
+                        throw new InvalidOperationException("The Applicant account for this document could not be found; review changes were not saved.");
+                }
+
+                using (var moderatorNotification = new SqlCommand(@"
+                    INSERT INTO dbo.Notifications
+                        (applicant_id, target_account_id, target_role, notif_title, notif_message, notif_category, notif_date, notif_created_at, notif_status)
+                    SELECT account.applicant_id, account.account_id, 'Moderator', N'Application validation completed', @message,
+                           N'Validation complete', CAST(GETDATE() AS date), SYSUTCDATETIME(), 'Unread'
+                    FROM dbo.AuthAccount AS account
+                    WHERE account.role = 'Moderator' AND account.is_active = 1
+                      AND EXISTS (SELECT 1 FROM dbo.Moderator AS staff WHERE staff.moderator_id = account.staff_id AND staff.is_active = 1);", conn, transaction))
+                {
+                    moderatorNotification.Parameters.Add("@message", System.Data.SqlDbType.NVarChar, -1).Value = $"Document {fileName} was reviewed: {persistedStatus}.";
+                    moderatorNotification.ExecuteNonQuery();
+                }
+
+                RecordWorkflowActivity(conn, transaction, validatorAccountId, PortalRole.Validator,
+                    "Document verification/review", documentId, fileName, persistedStatus, note.Trim());
+                transaction.Commit();
+            }
+            catch (SqlException ex)
+            {
+                throw new InvalidOperationException("The document review and Applicant notification could not be saved.", ex);
+            }
         }
 
         // ====================================================================
@@ -1130,13 +1927,14 @@ namespace ScholarshipTracker.WinForms.Shared
                       AND EXISTS (SELECT 1 FROM dbo.AuthAccount a
                           WHERE a.account_id = @accountId AND a.role = @role AND a.is_active = 1
                             AND ((a.role = 'Applicant' AND EXISTS (SELECT 1 FROM dbo.Applicant ap WHERE ap.applicant_id = a.applicant_id))
-                              OR (a.role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin staff WHERE staff.admin_id = a.staff_id AND staff.is_active = 1))
-                              OR (a.role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator staff WHERE staff.moderator_id = a.staff_id AND staff.is_active = 1))
-                              OR (a.role = 'Validator' AND EXISTS (SELECT 1 FROM dbo.Validator staff WHERE staff.validator_id = a.staff_id AND staff.is_active = 1))))
-                       AND ((@role = 'Validator' AND notif_category = 'Application review')
-                         OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete'))
-                         OR (@role = 'Admin' AND notif_category = 'Applicant registration'))
-                     ORDER BY COALESCE(notif_created_at, CAST(notif_date AS datetime2)) DESC, notification_id DESC;", conn);
+                                      OR (a.role = 'Admin' AND EXISTS (SELECT 1 FROM dbo.Admin staff WHERE staff.admin_id = a.staff_id AND staff.is_active = 1))
+                                      OR (a.role = 'Moderator' AND EXISTS (SELECT 1 FROM dbo.Moderator staff WHERE staff.moderator_id = a.staff_id AND staff.is_active = 1))
+                                      OR (a.role = 'Validator' AND EXISTS (SELECT 1 FROM dbo.Validator staff WHERE staff.validator_id = a.staff_id AND staff.is_active = 1))))
+                               AND ((@role = 'Applicant' AND notif_category IN ('Document validation', 'Application status', 'Investigation notice', 'Admin broadcast'))
+                                 OR (@role = 'Validator' AND notif_category IN ('Application review', 'Admin broadcast'))
+                                 OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete', 'Validator report', 'Admin broadcast'))
+                                 OR (@role = 'Admin' AND notif_category IN ('Applicant registration', 'Validator report', 'Admin broadcast')))
+                      ORDER BY COALESCE(notif_created_at, CAST(notif_date AS datetime2)) DESC, notification_id DESC;", conn);
                 cmd.Parameters.AddWithValue("@accountId", accountId);
                 cmd.Parameters.AddWithValue("@role", role.ToString());
                 using var rdr = cmd.ExecuteReader();
@@ -1169,9 +1967,10 @@ namespace ScholarshipTracker.WinForms.Shared
                 using var cmd = new SqlCommand(@"UPDATE dbo.Notifications SET notif_status = 'Read'
                     WHERE notification_id = @id AND target_role = @role AND target_account_id = @accountId
                       AND notif_title IS NOT NULL AND notif_message IS NOT NULL
-                      AND ((@role = 'Validator' AND notif_category = 'Application review')
-                        OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete'))
-                        OR (@role = 'Admin' AND notif_category = 'Applicant registration'))
+                      AND ((@role = 'Applicant' AND notif_category IN ('Document validation', 'Application status', 'Investigation notice', 'Admin broadcast'))
+                        OR (@role = 'Validator' AND notif_category IN ('Application review', 'Admin broadcast'))
+                        OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete', 'Validator report', 'Admin broadcast'))
+                        OR (@role = 'Admin' AND notif_category IN ('Applicant registration', 'Validator report', 'Admin broadcast')))
                       AND EXISTS (SELECT 1 FROM dbo.AuthAccount a
                           WHERE a.account_id = @accountId AND a.role = @role AND a.is_active = 1
                             AND ((a.role = 'Applicant' AND EXISTS (SELECT 1 FROM dbo.Applicant ap WHERE ap.applicant_id = a.applicant_id))
@@ -1202,9 +2001,10 @@ namespace ScholarshipTracker.WinForms.Shared
                 using var cmd = new SqlCommand(@"UPDATE dbo.Notifications SET notif_status = 'Read'
                     WHERE target_role = @role AND target_account_id = @accountId AND ISNULL(notif_status, 'Unread') <> 'Read'
                       AND notif_title IS NOT NULL AND notif_message IS NOT NULL
-                      AND ((@role = 'Validator' AND notif_category = 'Application review')
-                        OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete'))
-                        OR (@role = 'Admin' AND notif_category = 'Applicant registration'))
+                      AND ((@role = 'Applicant' AND notif_category IN ('Document validation', 'Application status', 'Investigation notice', 'Admin broadcast'))
+                        OR (@role = 'Validator' AND notif_category IN ('Application review', 'Admin broadcast'))
+                        OR (@role = 'Moderator' AND notif_category IN ('Applicant registration', 'Scholarship added', 'Validation complete', 'Validator report', 'Admin broadcast'))
+                        OR (@role = 'Admin' AND notif_category IN ('Applicant registration', 'Validator report', 'Admin broadcast')))
                       AND EXISTS (SELECT 1 FROM dbo.AuthAccount a
                           WHERE a.account_id = @accountId AND a.role = @role AND a.is_active = 1
                             AND ((a.role = 'Applicant' AND EXISTS (SELECT 1 FROM dbo.Applicant ap WHERE ap.applicant_id = a.applicant_id))

@@ -1,6 +1,7 @@
 using System;
 using System.Data;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -193,7 +194,7 @@ namespace ScholarshipTracker.WinForms.Portals.Applicant
                     card.Controls.Add(statusPanel);
                     card.Controls.Add(new Label { Text = item.Title, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 11f, FontStyle.Bold), Size = new Size(510, 38), Location = new Point(16, 36 + contentOffset) });
                     card.Controls.Add(new Label { Text = item.Description, ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.5f), Size = new Size(510, 34), Location = new Point(16, 76 + contentOffset) });
-                    card.Controls.Add(new Label { Text = $"ELIGIBILITY: {item.WhoCanApply}", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Size = new Size(510, 24), Location = new Point(16, 114 + contentOffset) });
+                    card.Controls.Add(new Label {                    Text = $"ELIGIBILITY: {DatabaseRepository.FormatScholarshipEligibility(item.WhoCanApply)}", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Size = new Size(510, 24), Location = new Point(16, 114 + contentOffset) });
                     card.Controls.Add(new Label { Text = $"REQUIREMENTS: {item.Requirements}", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.3f), Size = new Size(510, 28), Location = new Point(16, 142 + contentOffset) });
                     card.Controls.Add(new Label { Text = $"Deadline: {item.Deadline}", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Size = new Size(220, 24), Location = new Point(315, 184 + contentOffset) });
 
@@ -286,7 +287,7 @@ namespace ScholarshipTracker.WinForms.Portals.Applicant
             scroll.Controls.Add(providerLabel);
 
             int y = providerLabel.Bottom + 14;
-            var fields = new[] { ("ELIGIBILITY", item.WhoCanApply), ("REQUIREMENTS", item.Requirements), ("DESCRIPTION", item.Description), ("DEADLINE", item.Deadline) };
+            var fields = new[] { ("ELIGIBILITY", DatabaseRepository.FormatScholarshipEligibility(item.WhoCanApply)), ("REQUIREMENTS", item.Requirements), ("DESCRIPTION", item.Description), ("DEADLINE", item.Deadline) };
             foreach (var (label, value) in fields)
             {
                 var sectionLabel = new Label { Text = label, ForeColor = ThemeManager.BrandPrimary, Font = new Font("Segoe UI", 8f, FontStyle.Bold), AutoSize = true, Location = new Point(16, y) };
@@ -308,6 +309,12 @@ namespace ScholarshipTracker.WinForms.Portals.Applicant
         private void ShowApplicationForm(ScholarshipItem item)
         {
             var profile = GetCurrentApplicantProfile();
+            if (!DatabaseRepository.IsApplicantGpaEligible(profile.Gpa, item.WhoCanApply, out string eligibilityMessage))
+            {
+                MessageBox.Show(eligibilityMessage, "Scholarship Eligibility", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             Rectangle workingArea = Screen.FromControl(this).WorkingArea;
             int formWidth = Math.Min(960, Math.Max(560, workingArea.Width - 48));
             int formHeight = Math.Min(860, Math.Max(480, workingArea.Height - 64));
@@ -334,7 +341,7 @@ namespace ScholarshipTracker.WinForms.Portals.Applicant
             var card1Body = new Label
             {
                 Text = $@"Full Name: {profile.Name}    |    Age: {profile.Age}
-Program: {profile.Program}    |    GPA: {profile.Gpa:F2}
+Program: {profile.Program}    |    GPA: {profile.Gpa:F2} (1.00 is best)
 School: {profile.School}
 Contact: {profile.Contact}",
                 ForeColor = ThemeManager.TextPrimary,
@@ -344,7 +351,7 @@ Contact: {profile.Contact}",
             };
             card1.Controls.Add(card1Body);
 
-            var card2 = CreateCard(20, 320, 600, 230, "Scholarship Requirements", $"Eligibility: {item.WhoCanApply}");
+            var card2 = CreateCard(20, 320, 600, 230, "Scholarship Requirements", $"Eligibility: {DatabaseRepository.FormatScholarshipEligibility(item.WhoCanApply)}");
             var requirements = new Label
             {
                 Text = $"Required Documents: {item.Requirements}",
@@ -399,10 +406,31 @@ Contact: {profile.Contact}",
                     MessageBox.Show("Please check the declaration box before submitting.", "Application");
                     return;
                 }
-                var res = _repo.SubmitApplication(AuthenticatedAccountId, item.ScholarshipId, profile.Name, item.Title);
-                MessageBox.Show(res.Message, "Application Submitted");
-                form.Close();
-                NavigateTo("Applications");
+
+                try
+                {
+                    var currentProfile = GetCurrentApplicantProfile();
+                    if (!DatabaseRepository.IsApplicantGpaEligible(currentProfile.Gpa, item.WhoCanApply, out string message))
+                    {
+                        MessageBox.Show(message, "Scholarship Eligibility", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+
+                    var res = _repo.SubmitApplication(AuthenticatedAccountId, item.ScholarshipId, currentProfile.Name, item.Title);
+                    if (!res.SavedToSql)
+                    {
+                        MessageBox.Show(res.Message, "Application", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
+
+                    MessageBox.Show(res.Message, "Application Submitted");
+                    form.Close();
+                    NavigateTo("Applications");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    MessageBox.Show(ex.Message, "Application", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             };
 
             scroll.Controls.AddRange(new Control[] { title, card1, card2, chkDeclaration, btnSubmit });
@@ -552,6 +580,25 @@ Contact: {profile.Contact}",
 
             cmbStatus.SelectedIndexChanged += (s, e) => RenderApplicationRows();
             RenderApplicationRows();
+            var applicationRefreshTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+            applicationRefreshTimer.Tick += (s, e) =>
+            {
+                if (p.IsDisposed)
+                    return;
+                try
+                {
+                    var latest = _repo.GetApplicationsForApplicant(AuthenticatedAccountId);
+                    if (!apps.SequenceEqual(latest))
+                        NavigateTo("Applications");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    MessageBox.Show(ex.Message, "Application updates", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    applicationRefreshTimer.Stop();
+                }
+            };
+            applicationRefreshTimer.Start();
+            p.Disposed += (s, e) => applicationRefreshTimer.Dispose();
             return p;
         }
 
@@ -604,9 +651,10 @@ Contact: {profile.Contact}",
             var docs = _repo.GetDocumentsForApplicant(AuthenticatedAccountId);
             var applications = _repo.GetApplicationsForApplicant(AuthenticatedAccountId);
 
-            p.Controls.Add(CreateCard(16, 16, 266, 104, $"{docs.Count} Documents in DB", "Your submitted documents"));
-            p.Controls.Add(CreateCard(298, 16, 266, 104, $"{docs.Count(d => d.Status == "Verified")} Verified", "Approved by Validator"));
-            p.Controls.Add(CreateCard(580, 16, 266, 104, $"{docs.Count(d => d.Status == "Pending" || d.Status == "Submitted")} Pending", "Awaiting validation"));
+            var totalCard = CreateCard(16, 16, 266, 104, $"{docs.Count} Documents in DB", "Your submitted documents");
+            var verifiedCard = CreateCard(298, 16, 266, 104, $"{docs.Count(d => d.Status.Equals("Verified", StringComparison.OrdinalIgnoreCase))} Verified", "Approved by Validator");
+            var pendingCard = CreateCard(580, 16, 266, 104, $"{docs.Count(d => d.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Submitted", StringComparison.OrdinalIgnoreCase))} Pending", "Awaiting validation");
+            p.Controls.AddRange(new Control[] { totalCard, verifiedCard, pendingCard });
 
             var uploadPanel = new Panel { Location = new Point(16, 132), Size = new Size(1120, 112), BackColor = ThemeManager.InputBg, BorderStyle = BorderStyle.FixedSingle };
             uploadPanel.Controls.Add(new Label { Text = "Document Type:", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 9f, FontStyle.Bold), AutoSize = true, Location = new Point(24, 16) });
@@ -687,6 +735,7 @@ Contact: {profile.Contact}",
                 ("Application", "Application"),
                 ("Uploaded", "Submitted"),
                 ("Status", "Status"),
+                ("Feedback", "Validator feedback"),
                 ("SizeLabel", "Size"));
 
             btnUpload.Click += (s, e) =>
@@ -733,6 +782,46 @@ Contact: {profile.Contact}",
             };
 
             p.Controls.Add(grid);
+            var refreshStatus = new Label
+            {
+                Text = "Document statuses refresh automatically.",
+                Location = new Point(16, 602),
+                Size = new Size(1120, 24),
+                ForeColor = ThemeManager.TextSecondary,
+                Font = new Font("Segoe UI", 8.5f)
+            };
+            p.Controls.Add(refreshStatus);
+
+            var refreshTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+            refreshTimer.Tick += (s, e) =>
+            {
+                if (p.IsDisposed)
+                    return;
+                try
+                {
+                    var latestDocuments = _repo.GetDocumentsForApplicant(AuthenticatedAccountId);
+                    grid.DataSource = null;
+                    grid.DataSource = latestDocuments;
+                    ConfigureGridColumns(grid,
+                        ("FileName", "File name"),
+                        ("DocType", "Document type"),
+                        ("Application", "Application"),
+                        ("Uploaded", "Submitted"),
+                        ("Status", "Status"),
+                        ("Feedback", "Validator feedback"),
+                        ("SizeLabel", "Size"));
+                    totalCard.Controls.OfType<Label>().First(label => Equals(label.Tag, "CardTitle")).Text = $"{latestDocuments.Count} Documents in DB";
+                    verifiedCard.Controls.OfType<Label>().First(label => Equals(label.Tag, "CardTitle")).Text = $"{latestDocuments.Count(document => document.Status.Equals("Verified", StringComparison.OrdinalIgnoreCase))} Verified";
+                    pendingCard.Controls.OfType<Label>().First(label => Equals(label.Tag, "CardTitle")).Text = $"{latestDocuments.Count(document => document.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase) || document.Status.Equals("Submitted", StringComparison.OrdinalIgnoreCase))} Pending";
+                    refreshStatus.Text = "Document statuses refresh automatically.";
+                }
+                catch (InvalidOperationException ex)
+                {
+                    refreshStatus.Text = ex.Message;
+                }
+            };
+            refreshTimer.Start();
+            p.Disposed += (s, e) => refreshTimer.Dispose();
             return p;
         }
 
@@ -793,7 +882,7 @@ Family Background: {profile.FamilyBg}",
             var acad = CreateCard(16, 376, 760, 200, "Academic details", "Used to evaluate scholarship eligibility");
             acad.Controls.Add(new Label
             {
-                Text = $@"Program: {profile.Program}    |    GPA: {profile.Gpa:F2}
+                Text = $@"Program: {profile.Program}    |    GPA: {profile.Gpa:F2} (1.00 is best)
 Current School: {profile.School}",
                 ForeColor = ThemeManager.TextPrimary,
                 Font = new Font("Segoe UI", 9.5f),
@@ -807,7 +896,7 @@ Current School: {profile.School}",
             {
                 Text = $@"{apps.Count} Total Applications
 {docs.Count} Documents on File
-GPA: {profile.Gpa:F2}",
+GPA: {profile.Gpa:F2} (1.00 is best)",
                 ForeColor = ThemeManager.TextPrimary,
                 Font = new Font("Segoe UI", 11f, FontStyle.Bold),
                 Size = new Size(308, 110),
@@ -837,7 +926,7 @@ GPA: {profile.Gpa:F2}",
             dlg.Controls.Add(txtContact);
             dlg.Controls.Add(new Label { Text = "Program", Location = new Point(24, 90), AutoSize = true, ForeColor = ThemeManager.TextPrimary });
             dlg.Controls.Add(txtProgram);
-            dlg.Controls.Add(new Label { Text = "GPA", Location = new Point(24, 150), AutoSize = true, ForeColor = ThemeManager.TextPrimary });
+            dlg.Controls.Add(new Label { Text = "GPA (1.00 is best; valid scale 1.00–5.00)", Location = new Point(24, 150), AutoSize = true, ForeColor = ThemeManager.TextPrimary });
             dlg.Controls.Add(txtGpa);
             dlg.Controls.Add(new Label { Text = "Family Background", Location = new Point(24, 210), AutoSize = true, ForeColor = ThemeManager.TextPrimary });
             dlg.Controls.Add(txtFamily);
@@ -855,8 +944,13 @@ GPA: {profile.Gpa:F2}",
             btnSave.FlatAppearance.BorderSize = 0;
             btnSave.Click += (s, e) =>
             {
-                decimal.TryParse(txtGpa.Text, out decimal gpa);
-                var res = _repo.UpdateApplicantInSql(profile.Id, profile.Name, profile.Age, txtContact.Text.Trim(), txtProgram.Text.Trim(), gpa > 0 ? gpa : profile.Gpa, profile.School, txtFamily.Text.Trim());
+                if (!decimal.TryParse(txtGpa.Text.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal gpa) || gpa < 1.00m || gpa > 5.00m)
+                {
+                    MessageBox.Show("Enter a GPA from 1.00 to 5.00. Lower numerical grades are better; scholarship requirements determine eligibility.", "Invalid GPA", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    txtGpa.Focus();
+                    return;
+                }
+                var res = _repo.UpdateApplicantInSql(profile.Id, profile.Name, profile.Age, txtContact.Text.Trim(), txtProgram.Text.Trim(), gpa, profile.School, txtFamily.Text.Trim());
                 MessageBox.Show(res.Message, "Profile Updated");
                 dlg.Close();
                 NavigateTo("My Profile");
