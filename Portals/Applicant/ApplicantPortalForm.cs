@@ -1,0 +1,794 @@
+using System;
+using System.Data;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+using ScholarshipTracker.WinForms.Shared;
+
+namespace ScholarshipTracker.WinForms.Portals.Applicant
+{
+    public class ApplicantPortalForm : RoleWorkspaceForm
+    {
+        private readonly DatabaseRepository _repo = new();
+
+        public ApplicantPortalForm(string name, string initials)
+            : base("Applicant", name, initials) { }
+
+        private (int Id, string Name, int Age, string Contact, string Program, decimal Gpa, string School, string FamilyBg) GetCurrentApplicantProfile()
+        {
+            var dt = _repo.GetTableOrFallback("Applicant");
+            foreach (DataRow r in dt.Rows)
+            {
+                string n = r["applicant_name"]?.ToString() ?? "";
+                if (n.Equals(UserName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return (
+                        Convert.ToInt32(r["applicant_id"]),
+                        n,
+                        Convert.ToInt32(r["applicant_age"]),
+                        r["applicant_contact_info"]?.ToString() ?? "09171234507",
+                        r["applicant_program"]?.ToString() ?? "BS Information Technology",
+                        Convert.ToDecimal(r["applicant_gpa"]),
+                        r["current_school"]?.ToString() ?? "Pamantasan ng Lungsod ng Valenzuela",
+                        r["family_background"]?.ToString() ?? ""
+                    );
+                }
+            }
+            if (dt.Rows.Count > 0)
+            {
+                DataRow r = dt.Rows[0];
+                return (
+                    Convert.ToInt32(r["applicant_id"]),
+                    UserName,
+                    Convert.ToInt32(r["applicant_age"]),
+                    r["applicant_contact_info"]?.ToString() ?? "09171234507",
+                    r["applicant_program"]?.ToString() ?? "BS Information Technology",
+                    Convert.ToDecimal(r["applicant_gpa"]),
+                    r["current_school"]?.ToString() ?? "Pamantasan ng Lungsod ng Valenzuela",
+                    r["family_background"]?.ToString() ?? "Registered student applicant"
+                );
+            }
+            return (7, UserName, 19, "09171234507", "BS Information Technology", 1.50m, "Pamantasan ng Lungsod ng Valenzuela", "Supported by parents with limited income");
+        }
+
+        protected override System.Collections.Generic.IEnumerable<(string Section, string Key, string Label)> GetNavigationItems() => new[]
+        {
+            ("Workspace", "Dashboard", "Dashboard"),
+            ("Workspace", "Scholarships", "Scholarships"),
+            ("Workspace", "Applications", "Applications"),
+            ("Workspace", "Documents", "Documents"),
+            ("Workspace", "Notifications", "Notifications"),
+            ("Account", "My Profile", "My Profile")
+        };
+
+        protected override Control BuildPageContent(string navKey)
+        {
+            return navKey switch
+            {
+                "Scholarships" => BuildScholarshipsView(),
+                "Applications" => BuildApplicationsView(),
+                "Documents" => BuildDocumentsView(),
+                "Notifications" => BuildNotificationsView(),
+                "My Profile" => BuildProfileView(),
+                _ => BuildDashboardView()
+            };
+        }
+
+        private Control BuildDashboardView()
+        {
+            var p = new Panel { AutoScroll = true };
+            var apps = _repo.GetApplications();
+            var scholarships = _repo.GetScholarships();
+            int totalSent = apps.Count;
+            int inProgress = apps.Count(a => a.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase) || a.Status.Equals("Under Review", StringComparison.OrdinalIgnoreCase));
+            int accepted = apps.Count(a => a.Status.Equals("Approved", StringComparison.OrdinalIgnoreCase) || a.Status.Equals("Accepted", StringComparison.OrdinalIgnoreCase));
+            int decided = apps.Count(a => a.Status.Equals("Approved", StringComparison.OrdinalIgnoreCase) || a.Status.Equals("Rejected", StringComparison.OrdinalIgnoreCase));
+            int rate = decided > 0 ? (int)Math.Round(accepted * 100.0 / decided) : 0;
+
+            string firstName = UserName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? UserName;
+            p.Controls.Add(CreateApplicantWrappedLabel(
+                $"Good morning, {firstName}",
+                new Font("Segoe UI", 16f, FontStyle.Bold),
+                ThemeManager.TextPrimary,
+                600,
+                new Point(16, 12)));
+            p.Controls.Add(CreateApplicantWrappedLabel(
+                $"ScholarshipTrackerDB Synced · You have {inProgress} applications in progress.",
+                new Font("Segoe UI", 9.5f),
+                ThemeManager.TextSecondary,
+                720,
+                new Point(16, 52)));
+
+            string[][] kpis =
+            {
+                new[] { "APPLICATIONS SENT", totalSent.ToString(), "Total recorded in dbo.Application" },
+                new[] { "IN PROGRESS", inProgress.ToString(), "Pending or Under Review" },
+                new[] { "APPROVED", accepted.ToString(), "Approved scholarship grants" },
+                new[] { "APPROVAL RATE", $"{rate}%", "Based on decided applications" }
+            };
+            for (int i = 0; i < kpis.Length; i++)
+            {
+                var c = CreateCard(16 + i * 282, 92, 266, 144);
+                c.Controls.Add(CreateApplicantWrappedLabel(kpis[i][0], new Font("Segoe UI", 7.8f, FontStyle.Bold), ThemeManager.TextSecondary, 234, new Point(16, 14)));
+                c.Controls.Add(CreateApplicantWrappedLabel(kpis[i][1], new Font("Segoe UI", 20f, FontStyle.Bold), ThemeManager.TextPrimary, 234, new Point(16, 38)));
+                c.Controls.Add(CreateApplicantWrappedLabel(kpis[i][2], new Font("Segoe UI", 8.2f), ThemeManager.TextSecondary, 234, new Point(16, 84)));
+                p.Controls.Add(c);
+            }
+
+            var latestApp = apps.FirstOrDefault();
+            var timelineCard = CreateCard(16, 252, 742, 284, "Latest application timeline",
+                latestApp != null ? $"{latestApp.Scholarship} · Submitted {latestApp.Submitted} ({latestApp.Status})" : "No applications yet");
+            string[][] steps =
+            {
+                new[] { "01", "Submitted", latestApp != null ? $"{latestApp.Submitted} · Application received in DB" : "Submit an application" },
+                new[] { "02", "Under Review", "Documents checked by Validator & Moderator" },
+                new[] { "03", "Decision", $"Current status: {latestApp?.Status ?? "Pending"}" }
+            };
+            for (int i = 0; i < steps.Length; i++)
+            {
+                var box = new Panel { Location = new Point(16 + i * 234, 76), Size = new Size(220, 162), BackColor = ThemeManager.InputBg };
+                box.Controls.Add(CreateApplicantWrappedLabel(steps[i][0], new Font("Segoe UI", 11f, FontStyle.Bold), ThemeManager.BrandPrimary, 192, new Point(14, 14)));
+                box.Controls.Add(CreateApplicantWrappedLabel(steps[i][1], new Font("Segoe UI", 10.5f, FontStyle.Bold), ThemeManager.TextPrimary, 192, new Point(14, 44)));
+                box.Controls.Add(CreateApplicantWrappedLabel(steps[i][2], new Font("Segoe UI", 8.5f), ThemeManager.TextSecondary, 192, new Point(14, 78)));
+                timelineCard.Controls.Add(box);
+            }
+            p.Controls.Add(timelineCard);
+
+            var deadCard = CreateCard(776, 252, 350, 340, "Upcoming deadlines", "From dbo.Scholarship");
+            var openDeadlines = scholarships.Where(s => s.Status.Equals("Open", StringComparison.OrdinalIgnoreCase)).Take(4).ToList();
+            for (int i = 0; i < openDeadlines.Count; i++)
+            {
+                deadCard.Controls.Add(CreateApplicantWrappedLabel($"• {openDeadlines[i].Title} — {openDeadlines[i].Deadline}", new Font("Segoe UI", 8.8f), ThemeManager.TextPrimary, 318, new Point(16, 76 + i * 54)));
+            }
+            p.Controls.Add(deadCard);
+
+            var popularCard = CreateCard(16, 608, 742, 240, "Available scholarship programs", "Active programs in ScholarshipTrackerDB");
+            var top4 = scholarships.Take(4).ToList();
+            for (int i = 0; i < top4.Count; i++)
+            {
+                int y = 72 + i * 36;
+                string shortName = top4[i].Title.Length > 26 ? top4[i].Title[..26] + "…" : top4[i].Title;
+                popularCard.Controls.Add(new Label { Text = shortName, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.8f, FontStyle.Bold), Size = new Size(210, 24), Location = new Point(16, y) });
+                int barW = Math.Max(80, Math.Min(360, (top4[i].ApplicantsCount + 1) * 90));
+                var bar = new Panel { Location = new Point(235, y + 4), Size = new Size(barW, 12), BackColor = ThemeManager.BrandPrimary };
+                popularCard.Controls.Add(bar);
+                popularCard.Controls.Add(new Label { Text = top4[i].Deadline, ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Size = new Size(100, 24), Location = new Point(615, y) });
+            }
+            p.Controls.Add(popularCard);
+
+            var notifCard = CreateCard(776, 608, 350, 310, "Notifications", "Recent updates from dbo.Notifications");
+            var notifs = _repo.GetNotifications(PortalRole.Applicant);
+            for (int i = 0; i < Math.Min(3, notifs.Count); i++)
+            {
+                notifCard.Controls.Add(CreateApplicantWrappedLabel(notifs[i].Title, new Font("Segoe UI", 9f, FontStyle.Bold), ThemeManager.TextPrimary, 318, new Point(16, 72 + i * 68)));
+                notifCard.Controls.Add(CreateApplicantWrappedLabel(notifs[i].TimeLabel, new Font("Segoe UI", 8f), ThemeManager.TextSecondary, 318, new Point(16, 102 + i * 68)));
+            }
+            p.Controls.Add(notifCard);
+
+            return p;
+        }
+
+        private Control BuildScholarshipsView()
+        {
+            var p = new Panel { AutoScroll = true, BackColor = ThemeManager.AppBg };
+
+            var filterPanel = new Panel { Location = new Point(0, 0), Size = new Size(1152, 54), BackColor = ThemeManager.InputBg };
+            var chips = new[] { "All", "Open", "Close" };
+            string currentFilter = "All";
+            var cardsContainer = new Panel { Location = new Point(0, 58), Size = new Size(1152, 1800), AutoScroll = false };
+
+            void RenderCards()
+            {
+                cardsContainer.Controls.Clear();
+                var allList = _repo.GetScholarships();
+                var list = currentFilter == "All"
+                    ? allList
+                    : allList.Where(s => s.Status.Equals(currentFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
+                var statusPanels = new Panel[list.Count];
+                var rowHeights = new int[(list.Count + 1) / 2];
+                var rowTops = new int[rowHeights.Length];
+                int nextRowTop = 8;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    statusPanels[i] = CreateApplicantStatusPanel(list[i].Status, 120);
+                    int contentOffset = Math.Max(0, statusPanels[i].Height - 20);
+                    rowHeights[i / 2] = Math.Max(rowHeights[i / 2], 235 + contentOffset);
+                }
+                for (int i = 0; i < rowTops.Length; i++)
+                {
+                    rowTops[i] = nextRowTop;
+                    nextRowTop += rowHeights[i] + 16;
+                }
+                cardsContainer.Height = Math.Max(600, nextRowTop + 20);
+
+                for (int i = 0; i < list.Count; i++)
+                {
+                    int col = i % 2;
+                    int row = i / 2;
+                    var item = list[i];
+                    var statusPanel = statusPanels[i];
+                    int contentOffset = Math.Max(0, statusPanel.Height - 20);
+                    var card = CreateCard(16 + col * 568, rowTops[row], 552, rowHeights[row]);
+                    statusPanel.Location = new Point(card.ClientSize.Width - statusPanel.Width - 16, 8);
+                    card.Controls.Add(new Label { Text = $"{item.Category} · SPONSOR: {item.Provider}", ForeColor = ThemeManager.BrandPrimary, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), Size = new Size(statusPanel.Left - 28, 18), Location = new Point(16, 14) });
+                    card.Controls.Add(statusPanel);
+                    card.Controls.Add(new Label { Text = item.Title, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 11f, FontStyle.Bold), Size = new Size(510, 38), Location = new Point(16, 36 + contentOffset) });
+                    card.Controls.Add(new Label { Text = item.Description, ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.5f), Size = new Size(510, 34), Location = new Point(16, 76 + contentOffset) });
+                    card.Controls.Add(new Label { Text = $"ELIGIBILITY: {item.WhoCanApply}", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Size = new Size(510, 24), Location = new Point(16, 114 + contentOffset) });
+                    card.Controls.Add(new Label { Text = $"REQUIREMENTS: {item.Requirements}", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.3f), Size = new Size(510, 28), Location = new Point(16, 142 + contentOffset) });
+                    card.Controls.Add(new Label { Text = $"Deadline: {item.Deadline}", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Size = new Size(220, 24), Location = new Point(315, 184 + contentOffset) });
+
+                    var btnDetails = new Button
+                    {
+                        Text = "View details",
+                        Location = new Point(16, 180 + contentOffset),
+                        Size = new Size(96, 32),
+                        BackColor = ThemeManager.CardBg,
+                        ForeColor = ThemeManager.BrandPrimary,
+                        FlatStyle = FlatStyle.Flat,
+                        Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                        Cursor = Cursors.Hand
+                    };
+                    btnDetails.FlatAppearance.BorderColor = ThemeManager.BrandPrimary;
+                    btnDetails.FlatAppearance.BorderSize = 1;
+                    btnDetails.Click += (s, e) => ShowScholarshipDetail(item);
+                    card.Controls.Add(btnDetails);
+
+                    bool isClosed = item.Status.Equals("Close", StringComparison.OrdinalIgnoreCase) || item.Status.Equals("Closed", StringComparison.OrdinalIgnoreCase);
+                    var btnApply = new Button
+                    {
+                        Text = isClosed ? "Closed" : "Apply now",
+                        Enabled = !isClosed,
+                        Location = new Point(118, 180 + contentOffset),
+                        Size = new Size(96, 32),
+                        BackColor = isClosed ? ThemeManager.InputBg : ThemeManager.BrandPrimary,
+                        ForeColor = isClosed ? ThemeManager.TextSecondary : Color.White,
+                        FlatStyle = FlatStyle.Flat,
+                        Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                        Cursor = isClosed ? Cursors.Default : Cursors.Hand
+                    };
+                    btnApply.FlatAppearance.BorderSize = 0;
+                    btnApply.Click += (s, e) => ShowApplicationForm(item);
+                    card.Controls.Add(btnApply);
+
+                    cardsContainer.Controls.Add(card);
+                }
+            }
+
+            Button[] chipButtons = new Button[chips.Length];
+            for (int i = 0; i < chips.Length; i++)
+            {
+                int idx = i;
+                var btn = new Button
+                {
+                    Text = chips[i],
+                    Location = new Point(16 + i * 108, 11),
+                    Size = new Size(96, 32),
+                    BackColor = idx == 0 ? ThemeManager.BrandPrimary : ThemeManager.CardBg,
+                    ForeColor = idx == 0 ? Color.White : ThemeManager.TextPrimary,
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                    Cursor = Cursors.Hand
+                };
+                btn.FlatAppearance.BorderColor = ThemeManager.BorderColor;
+                btn.Click += (s, e) =>
+                {
+                    foreach (var b in chipButtons) { b.BackColor = ThemeManager.CardBg; b.ForeColor = ThemeManager.TextPrimary; }
+                    btn.BackColor = ThemeManager.BrandPrimary;
+                    btn.ForeColor = Color.White;
+                    currentFilter = chips[idx];
+                    RenderCards();
+                };
+                chipButtons[i] = btn;
+                filterPanel.Controls.Add(btn);
+            }
+
+            p.Controls.Add(filterPanel);
+            p.Controls.Add(cardsContainer);
+            RenderCards();
+            return p;
+        }
+
+        private void ShowScholarshipDetail(ScholarshipItem item)
+        {
+            var detail = new Form
+            {
+                Text = $"Scholarship Details — {item.Title}",
+                Width = 600,
+                Height = 620,
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = ThemeManager.AppBg
+            };
+
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            var titleLabel = new Label { Text = item.Title, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 15f, FontStyle.Bold), AutoSize = true, MaximumSize = new Size(548, 0), Location = new Point(16, 16) };
+            scroll.Controls.Add(titleLabel);
+            var providerLabel = new Label { Text = $"Sponsor: {item.Provider} · Status: {item.Status}", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 9f), AutoSize = true, MaximumSize = new Size(548, 0), Location = new Point(16, titleLabel.Bottom + 8) };
+            scroll.Controls.Add(providerLabel);
+
+            int y = providerLabel.Bottom + 14;
+            var fields = new[] { ("ELIGIBILITY", item.WhoCanApply), ("REQUIREMENTS", item.Requirements), ("DESCRIPTION", item.Description), ("DEADLINE", item.Deadline) };
+            foreach (var (label, value) in fields)
+            {
+                var sectionLabel = new Label { Text = label, ForeColor = ThemeManager.BrandPrimary, Font = new Font("Segoe UI", 8f, FontStyle.Bold), AutoSize = true, Location = new Point(16, y) };
+                scroll.Controls.Add(sectionLabel);
+                var valueLabel = new Label { Text = value, ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 9f), AutoSize = true, MaximumSize = new Size(548, 0), Location = new Point(16, sectionLabel.Bottom + 6) };
+                scroll.Controls.Add(valueLabel);
+                y = valueLabel.Bottom + 14;
+            }
+
+            var btnApply = new Button { Text = "Apply for this scholarship", Location = new Point(16, y + 8), Size = new Size(548, 40), BackColor = ThemeManager.BrandPrimary, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+            btnApply.FlatAppearance.BorderSize = 0;
+            btnApply.Click += (s, e) => { ShowApplicationForm(item); detail.Close(); };
+            scroll.Controls.Add(btnApply);
+
+            detail.Controls.Add(scroll);
+            detail.ShowDialog(this);
+        }
+
+        private void ShowApplicationForm(ScholarshipItem item)
+        {
+            var profile = GetCurrentApplicantProfile();
+            var form = new Form
+            {
+                Text = $"Apply for {item.Title}",
+                Width = 660,
+                Height = 640,
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = ThemeManager.AppBg
+            };
+
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            scroll.Controls.Add(new Label { Text = $"Scholarship Application — {item.Title}", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 13.5f, FontStyle.Bold), AutoSize = true, MaximumSize = new Size(610, 0), Location = new Point(16, 16) });
+
+            var card1 = CreateCard(16, 62, 610, 175, "Applicant & Academic Profile (from dbo.Applicant)", $"Applicant ID #{profile.Id}");
+            card1.Controls.Add(new Label
+            {
+                Text = $@"Full Name: {profile.Name}    |    Age: {profile.Age}
+Program: {profile.Program}    |    GPA: {profile.Gpa:F2}
+School: {profile.School}
+Contact: {profile.Contact}",
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 9f),
+                Location = new Point(16, 62),
+                Size = new Size(578, 95)
+            });
+            scroll.Controls.Add(card1);
+
+            var card2 = CreateCard(16, 250, 610, 150, "Scholarship Requirements", $"Eligibility: {item.WhoCanApply}");
+            card2.Controls.Add(new Label
+            {
+                Text = $@"Required Documents: {item.Requirements}
+Deadline: {item.Deadline}
+Sponsor: {item.Provider}",
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 9f),
+                Location = new Point(16, 62),
+                Size = new Size(578, 74)
+            });
+            scroll.Controls.Add(card2);
+
+            var chkDeclaration = new CheckBox
+            {
+                Text = "I confirm that my profile and requirements are accurate for submission to ScholarshipTrackerDB.",
+                Location = new Point(16, 418),
+                Size = new Size(610, 32),
+                Font = new Font("Segoe UI", 9f),
+                ForeColor = ThemeManager.TextPrimary,
+                Checked = true
+            };
+            scroll.Controls.Add(chkDeclaration);
+
+            var btnSubmit = new Button
+            {
+                Text = "Submit Application to SQL Database",
+                Location = new Point(16, 462),
+                Size = new Size(610, 42),
+                BackColor = ThemeManager.BrandPrimary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnSubmit.FlatAppearance.BorderSize = 0;
+            btnSubmit.Click += (s, e) =>
+            {
+                if (!chkDeclaration.Checked)
+                {
+                    MessageBox.Show("Please check the declaration box before submitting.", "Application");
+                    return;
+                }
+                var res = _repo.SubmitApplication(profile.Id, item.ScholarshipId, profile.Name, item.Title);
+                MessageBox.Show(res.Message, "Application Submitted");
+                form.Close();
+                NavigateTo("Applications");
+            };
+            scroll.Controls.Add(btnSubmit);
+
+            form.Controls.Add(scroll);
+            form.ShowDialog(this);
+        }
+
+        private Control BuildApplicationsView()
+        {
+            var p = new Panel { AutoScroll = true };
+            var apps = _repo.GetApplications();
+
+            string[][] summary =
+            {
+                new[] { apps.Count.ToString(), "Total applications" },
+                new[] { apps.Count(a => a.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase)).ToString(), "Pending · Awaiting review" },
+                new[] { apps.Count(a => a.Status.Equals("Under Review", StringComparison.OrdinalIgnoreCase)).ToString(), "Under Review · Being evaluated" },
+                new[] { apps.Count(a => a.Status.Equals("Approved", StringComparison.OrdinalIgnoreCase)).ToString(), "Approved · Granted" }
+            };
+            for (int i = 0; i < summary.Length; i++)
+            {
+                var c = CreateCard(16 + i * 282, 16, 266, 128);
+                c.Controls.Add(CreateApplicantWrappedLabel(summary[i][0], new Font("Segoe UI", 18f, FontStyle.Bold), ThemeManager.TextPrimary, 234, new Point(16, 14)));
+                c.Controls.Add(CreateApplicantWrappedLabel(summary[i][1], new Font("Segoe UI", 8.5f), ThemeManager.TextSecondary, 234, new Point(16, 58)));
+                p.Controls.Add(c);
+            }
+
+            var filterLabel = new Label { Text = "Filter by status:", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 9f, FontStyle.Bold), AutoSize = true, Location = new Point(16, 158) };
+            p.Controls.Add(filterLabel);
+
+            var cmbStatus = new ComboBox
+            {
+                Location = new Point(16, 180),
+                Size = new Size(250, 28),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Segoe UI", 9f)
+            };
+            cmbStatus.Items.AddRange(new object[] { "All statuses", "Pending", "Under Review", "Approved", "Rejected" });
+            cmbStatus.SelectedIndex = 0;
+            p.Controls.Add(cmbStatus);
+
+            var listHost = new Panel { Location = new Point(0, 218), Size = new Size(1152, 2200) };
+            p.Controls.Add(listHost);
+
+            void RenderApplicationRows()
+            {
+                listHost.Controls.Clear();
+                string filter = cmbStatus.Text;
+                var filtered = filter == "All statuses"
+                    ? apps
+                    : apps.Where(a => a.Status.Equals(filter, StringComparison.OrdinalIgnoreCase)).ToList();
+
+                int applicationStartY = 4;
+                foreach (var a in filtered)
+                {
+                    var statusColumn = new Panel
+                    {
+                        Location = new Point(944, 10),
+                        Width = 166,
+                        BackColor = ThemeManager.CardBg
+                    };
+                    var statusBadge = CreateApplicantStatusBadge(a.Status, statusColumn.Width - 12);
+                    statusBadge.Location = new Point(6, 8);
+                    statusColumn.Controls.Add(statusBadge);
+
+                    var btnDetails = new Button { Text = "View details", Location = new Point(25, statusBadge.Bottom + 12), Size = new Size(116, 30), BackColor = ThemeManager.CardBg, ForeColor = ThemeManager.BrandPrimary, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 8f, FontStyle.Bold), Cursor = Cursors.Hand };
+                    btnDetails.FlatAppearance.BorderColor = ThemeManager.BrandPrimary;
+                    btnDetails.FlatAppearance.BorderSize = 1;
+                    btnDetails.Click += (s, e) => ShowApplicationDetail(a);
+                    statusColumn.Controls.Add(btnDetails);
+                    statusColumn.Height = btnDetails.Bottom + 8;
+
+                    int rowHeight = Math.Max(118, statusColumn.Height + 20);
+                    var row = CreateCard(16, applicationStartY, 1120, rowHeight);
+                    row.Controls.Add(CreateApplicantWrappedLabel($"{a.Code} — {a.Scholarship}", new Font("Segoe UI", 10.5f, FontStyle.Bold), ThemeManager.TextPrimary, 870, new Point(16, 10)));
+                    row.Controls.Add(CreateApplicantWrappedLabel($"Applicant: {a.Applicant} ({a.Program}) · Submitted {a.Submitted} · Sponsor: {a.Sponsor}", new Font("Segoe UI", 8.5f), ThemeManager.TextSecondary, 870, new Point(16, 48)));
+                    row.Controls.Add(statusColumn);
+                    listHost.Controls.Add(row);
+                    applicationStartY += rowHeight + 10;
+                }
+                listHost.Height = Math.Max(400, applicationStartY + 20);
+            }
+
+            cmbStatus.SelectedIndexChanged += (s, e) => RenderApplicationRows();
+            RenderApplicationRows();
+            return p;
+        }
+
+        private void ShowApplicationDetail(ApplicationItem app)
+        {
+            var detail = new Form
+            {
+                Text = $"Application Details — {app.Scholarship}",
+                Width = 620,
+                Height = 620,
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = ThemeManager.AppBg
+            };
+
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            var titleLabel = new Label { Text = app.Scholarship, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 15f, FontStyle.Bold), AutoSize = true, MaximumSize = new Size(570, 0), Location = new Point(16, 16) };
+            scroll.Controls.Add(titleLabel);
+            var codeLabel = new Label { Text = $"Application Code: {app.Code}", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 9f), AutoSize = true, MaximumSize = new Size(570, 0), Location = new Point(16, titleLabel.Bottom + 8) };
+            scroll.Controls.Add(codeLabel);
+
+            int y = codeLabel.Bottom + 12;
+            var fields = new[] { ("APPLICANT", app.Applicant), ("PROGRAM", app.Program), ("SPONSOR", app.Sponsor), ("SUBMITTED", app.Submitted), ("STATUS", app.Status), ("NOTES", app.ReviewerNotes) };
+            foreach (var (label, value) in fields)
+            {
+                var sectionLabel = new Label { Text = label, ForeColor = ThemeManager.BrandPrimary, Font = new Font("Segoe UI", 8f, FontStyle.Bold), AutoSize = true, Location = new Point(16, y) };
+                scroll.Controls.Add(sectionLabel);
+                var valueLabel = new Label { Text = value, ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 8.8f), AutoSize = true, MaximumSize = new Size(570, 0), Location = new Point(16, sectionLabel.Bottom + 6) };
+                scroll.Controls.Add(valueLabel);
+                y = valueLabel.Bottom + 10;
+            }
+
+            detail.Controls.Add(scroll);
+            detail.ShowDialog(this);
+        }
+
+        private Control BuildDocumentsView()
+        {
+            var p = new Panel { AutoScroll = true };
+            var docs = _repo.GetDocuments();
+            var profile = GetCurrentApplicantProfile();
+
+            p.Controls.Add(CreateCard(16, 16, 266, 104, $"{docs.Count} Documents in DB", "dbo.Document table"));
+            p.Controls.Add(CreateCard(298, 16, 266, 104, $"{docs.Count(d => d.Status == "Verified")} Verified", "Approved by Validator"));
+            p.Controls.Add(CreateCard(580, 16, 266, 104, $"{docs.Count(d => d.Status == "Pending" || d.Status == "Submitted")} Pending", "Awaiting validation"));
+
+            var uploadPanel = new Panel { Location = new Point(16, 132), Size = new Size(1120, 100), BackColor = ThemeManager.InputBg, BorderStyle = BorderStyle.FixedSingle };
+            uploadPanel.Controls.Add(new Label { Text = "Document Type:", ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 9f, FontStyle.Bold), AutoSize = true, Location = new Point(24, 16) });
+            var cmbDocType = new ComboBox
+            {
+                Location = new Point(24, 42),
+                Size = new Size(280, 32),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Segoe UI", 9.5f)
+            };
+            cmbDocType.Items.AddRange(new object[]
+            {
+                "Transcript of Records",
+                "Certificate of Enrollment",
+                "Valid Identification",
+                "Income Certificate",
+                "Good Moral Certificate",
+                "Birth Certificate"
+            });
+            cmbDocType.SelectedIndex = 0;
+            uploadPanel.Controls.Add(cmbDocType);
+
+            uploadPanel.Controls.Add(new Label { Text = "Select a document file to submit directly into dbo.Document:", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 9.2f), AutoSize = true, Location = new Point(324, 46) });
+
+            var btnUpload = new Button
+            {
+                Text = "+ Upload & Save to DB",
+                Location = new Point(882, 38),
+                Size = new Size(195, 38),
+                BackColor = ThemeManager.BrandPrimary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnUpload.FlatAppearance.BorderSize = 0;
+            uploadPanel.Controls.Add(btnUpload);
+            p.Controls.Add(uploadPanel);
+
+            var grid = new DataGridView
+            {
+                Location = new Point(16, 240),
+                Size = new Size(1120, 340),
+                BackgroundColor = ThemeManager.CardBg,
+                BorderStyle = BorderStyle.FixedSingle,
+                RowHeadersVisible = false,
+                ReadOnly = true,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                DataSource = docs
+            };
+
+            btnUpload.Click += (s, e) =>
+            {
+                using var ofd = new OpenFileDialog { Filter = "Documents (*.pdf;*.docx;*.jpg;*.png)|*.pdf;*.docx;*.jpg;*.png|All files (*.*)|*.*" };
+                if (ofd.ShowDialog() == DialogResult.OK)
+                {
+                    var fi = new FileInfo(ofd.FileName);
+                    string sizeKb = $"{Math.Max(1, fi.Length / 1024)} KB";
+                    string docType = cmbDocType.Text;
+                    _repo.AddDocument(new DocumentItem(0, profile.Id, fi.Name, docType, profile.Name, DateTime.Today.ToString("yyyy-MM-dd"), "Submitted", sizeKb, docType));
+                    MessageBox.Show($"'{docType}' ({fi.Name}) saved to dbo.Document!", "Document Uploaded");
+                    NavigateTo("Documents");
+                }
+            };
+
+            p.Controls.Add(grid);
+            return p;
+        }
+
+        private Control BuildNotificationsView()
+        {
+            var items = _repo.GetNotifications(PortalRole.Applicant);
+            return CreateRoleNotificationsView(items, (details, context) =>
+            {
+                int fieldWidth = Math.Max(1, details.ClientSize.Width - 32);
+                var btnRead = new Button
+                {
+                    Text = "✓ Mark all as read in DB",
+                    Location = new Point(16, 360),
+                    Size = new Size(fieldWidth, 38),
+                    BackColor = ThemeManager.BrandPrimary,
+                    ForeColor = Color.White,
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                    Cursor = Cursors.Hand
+                };
+                btnRead.FlatAppearance.BorderSize = 0;
+                btnRead.Click += (s, e) =>
+                {
+                    _repo.MarkAllNotificationsRead(PortalRole.Applicant);
+                    NavigateTo("Notifications");
+                };
+                details.Controls.Add(btnRead);
+            });
+        }
+
+        private Control BuildProfileView()
+        {
+            var p = new Panel { AutoScroll = true };
+            var profile = GetCurrentApplicantProfile();
+            var apps = _repo.GetApplications();
+            var docs = _repo.GetDocuments();
+
+            var head = CreateCard(16, 16, 1120, 108);
+            head.Controls.Add(new Label { Text = profile.Name, ForeColor = ThemeManager.TextPrimary, Font = new Font("Segoe UI", 14f, FontStyle.Bold), AutoSize = true, Location = new Point(20, 20) });
+            var profileSubtitle = new Label { Text = $"{profile.Program} · {profile.School}", ForeColor = ThemeManager.TextSecondary, Font = new Font("Segoe UI", 9f), Size = new Size(460, 20), Location = new Point(20, 56) };
+            head.Controls.Add(profileSubtitle);
+            var profileStatusPanel = CreateApplicantStatusPanel("Verified", 104);
+            profileStatusPanel.Location = new Point(profileSubtitle.Right + 12, 52);
+            head.Controls.Add(profileStatusPanel);
+
+            var btnEdit = new Button
+            {
+                Text = "Edit Profile (SQL DB)",
+                Location = new Point(920, 36),
+                Size = new Size(175, 36),
+                BackColor = ThemeManager.BrandPrimary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnEdit.FlatAppearance.BorderSize = 0;
+            btnEdit.Click += (s, e) => OpenEditProfileModal(profile);
+            head.Controls.Add(btnEdit);
+            p.Controls.Add(head);
+
+            var info = CreateCard(16, 140, 760, 220, "Personal information (dbo.Applicant)", $"Applicant ID #{profile.Id}");
+            info.Controls.Add(new Label
+            {
+                Text = $@"Full Name: {profile.Name}    |    Age: {profile.Age}
+Contact Info: {profile.Contact}
+Family Background: {profile.FamilyBg}",
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 9.5f),
+                Size = new Size(710, 110),
+                Location = new Point(18, 74)
+            });
+            p.Controls.Add(info);
+
+            var acad = CreateCard(16, 376, 760, 200, "Academic details", "Used to evaluate scholarship eligibility");
+            acad.Controls.Add(new Label
+            {
+                Text = $@"Program: {profile.Program}    |    GPA: {profile.Gpa:F2}
+Current School: {profile.School}",
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 9.5f),
+                Size = new Size(710, 95),
+                Location = new Point(18, 74)
+            });
+            p.Controls.Add(acad);
+
+            var sum = CreateCard(792, 140, 344, 220, "Database summary", "Live record counts");
+            sum.Controls.Add(new Label
+            {
+                Text = $@"{apps.Count} Total Applications
+{docs.Count} Documents on File
+GPA: {profile.Gpa:F2}",
+                ForeColor = ThemeManager.TextPrimary,
+                Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+                Size = new Size(308, 110),
+                Location = new Point(18, 74)
+            });
+            p.Controls.Add(sum);
+
+            return p;
+        }
+
+        private void OpenEditProfileModal((int Id, string Name, int Age, string Contact, string Program, decimal Gpa, string School, string FamilyBg) profile)
+        {
+            using var dlg = new Form
+            {
+                Text = $"Edit Profile — {profile.Name}",
+                Size = new Size(460, 420),
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = ThemeManager.CardBg
+            };
+
+            var txtContact = new TextBox { Text = profile.Contact, Location = new Point(24, 52), Size = new Size(390, 28) };
+            var txtProgram = new TextBox { Text = profile.Program, Location = new Point(24, 112), Size = new Size(390, 28) };
+            var txtGpa = new TextBox { Text = profile.Gpa.ToString("F2"), Location = new Point(24, 172), Size = new Size(390, 28) };
+            var txtFamily = new TextBox { Text = profile.FamilyBg, Location = new Point(24, 232), Size = new Size(390, 56), Multiline = true };
+
+            dlg.Controls.Add(new Label { Text = "Contact Info", Location = new Point(24, 30), AutoSize = true, ForeColor = ThemeManager.TextPrimary });
+            dlg.Controls.Add(txtContact);
+            dlg.Controls.Add(new Label { Text = "Program", Location = new Point(24, 90), AutoSize = true, ForeColor = ThemeManager.TextPrimary });
+            dlg.Controls.Add(txtProgram);
+            dlg.Controls.Add(new Label { Text = "GPA", Location = new Point(24, 150), AutoSize = true, ForeColor = ThemeManager.TextPrimary });
+            dlg.Controls.Add(txtGpa);
+            dlg.Controls.Add(new Label { Text = "Family Background", Location = new Point(24, 210), AutoSize = true, ForeColor = ThemeManager.TextPrimary });
+            dlg.Controls.Add(txtFamily);
+
+            var btnSave = new Button
+            {
+                Text = "Save to SQL Server",
+                Location = new Point(24, 310),
+                Size = new Size(180, 36),
+                BackColor = ThemeManager.BrandPrimary,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+            };
+            btnSave.FlatAppearance.BorderSize = 0;
+            btnSave.Click += (s, e) =>
+            {
+                decimal.TryParse(txtGpa.Text, out decimal gpa);
+                var res = _repo.UpdateApplicantInSql(profile.Id, profile.Name, profile.Age, txtContact.Text.Trim(), txtProgram.Text.Trim(), gpa > 0 ? gpa : profile.Gpa, profile.School, txtFamily.Text.Trim());
+                MessageBox.Show(res.Message, "Profile Updated");
+                dlg.Close();
+                NavigateTo("My Profile");
+            };
+            dlg.Controls.Add(btnSave);
+            dlg.ShowDialog(this);
+        }
+
+        private Label CreateApplicantStatusBadge(string status, int maxWidth)
+        {
+            var badge = CreateStatusBadge(status, 0, 0);
+            badge.Text = status;
+            badge.AutoSize = false;
+            badge.Width = maxWidth;
+            badge.Padding = new Padding(6, 3, 6, 3);
+            badge.TextAlign = ContentAlignment.MiddleCenter;
+            var textSize = TextRenderer.MeasureText(
+                status,
+                badge.Font,
+                new Size(Math.Max(1, maxWidth - badge.Padding.Horizontal), int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+            badge.Height = textSize.Height + badge.Padding.Vertical + 2;
+            return badge;
+        }
+
+        private Panel CreateApplicantStatusPanel(string status, int width)
+        {
+            var badge = CreateApplicantStatusBadge(status, width - 12);
+            var panel = new Panel
+            {
+                Size = new Size(width, badge.Height + 12),
+                BackColor = ThemeManager.AppBg
+            };
+            badge.Location = new Point(6, 6);
+            panel.Controls.Add(badge);
+            return panel;
+        }
+
+        private static Label CreateApplicantWrappedLabel(string text, Font font, Color color, int maxWidth, Point location)
+        {
+            return new Label
+            {
+                Text = text,
+                ForeColor = color,
+                Font = font,
+                AutoSize = true,
+                MaximumSize = new Size(maxWidth, 0),
+                Location = location
+            };
+        }
+    }
+}

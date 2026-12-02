@@ -1,0 +1,16 @@
+ScholarshipTracker WinForms - Build Error Repair
+
+Fixed the malformed multi-line interpolated strings reported by the C# compiler in:
+- Portals/Applicant/ApplicantPortalForm.cs
+- Portals/Validator/ValidatorPortalForm.cs
+- Portals/Moderator/ModeratorPortalForm.cs
+
+The affected strings now use C# interpolated verbatim string syntax ($@"..."),
+which permits line breaks while preserving interpolated values.
+
+Validation note:
+The supplied environment does not have the .NET SDK installed, so a full
+`dotnet build` could not be run here. Open the .csproj on Windows with the
+.NET 8 SDK / Visual Studio and run:
+    dotnet restore
+    dotnet build
